@@ -1751,7 +1751,6 @@ impl FilePicker {
         directory: &str,
     ) -> GrepResult<'_> {
         let prefix = directory_prefix(directory);
-        let overlay_guard = self.sync_data.bigram_overlay.as_ref().map(|o| o.read());
         let arena = self.arena_base_ptr();
         let overflow_arena = self.sync_data.arena_overflow_ptr();
         let cancel = options
@@ -1767,7 +1766,7 @@ impl FilePicker {
                 options,
                 self.cache_budget(),
                 self.sync_data.bigram_index.as_deref(),
-                overlay_guard.as_deref(),
+                self.bigram_overlay(),
                 cancel,
                 &self.base_path,
                 arena,
@@ -1784,7 +1783,6 @@ impl FilePicker {
         constraints: &[fff_query_parser::Constraint<'_>],
         options: &GrepSearchOptions,
     ) -> GrepResult<'_> {
-        let overlay_guard = self.sync_data.bigram_overlay.as_ref().map(|o| o.read());
         let arena = self.arena_base_ptr();
         let overflow_arena = self.sync_data.arena_overflow_ptr();
         let cancel = options
@@ -1800,7 +1798,7 @@ impl FilePicker {
                 options,
                 self.cache_budget(),
                 self.sync_data.bigram_index.as_deref(),
-                overlay_guard.as_deref(),
+                self.bigram_overlay(),
                 cancel,
                 &self.base_path,
                 arena,

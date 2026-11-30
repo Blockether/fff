@@ -9,6 +9,7 @@ use fff_grep::{
     Searcher, SearcherBuilder, Sink, SinkMatch,
     matcher::{Match, Matcher, NoError},
 };
+use parking_lot::RwLock;
 use smallvec::SmallVec;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -110,7 +111,7 @@ pub(crate) fn multi_grep_search<'a>(
     options: &GrepSearchOptions,
     budget: &ContentCacheBudget,
     bigram_index: Option<&BigramFilter>,
-    bigram_overlay: Option<&BigramOverlay>,
+    bigram_overlay: Option<&RwLock<BigramOverlay>>,
     abort_signal: &AtomicBool,
     base_path: &Path,
     arena: crate::simd_path::ArenaPtr,
@@ -122,8 +123,14 @@ pub(crate) fn multi_grep_search<'a>(
         return GrepResult::empty(total_files, total_files);
     }
 
-    let bigram_candidates = literal_candidates(bigram_index, bigram_overlay, patterns);
-    let base_file_count = bigram_boundary(bigram_overlay, files.len());
+    let (bigram_candidates, base_file_count) = {
+        let guard = bigram_overlay.map(RwLock::read);
+        let overlay = guard.as_deref();
+        (
+            literal_candidates(bigram_index, overlay, patterns),
+            bigram_boundary(overlay, files.len()),
+        )
+    };
 
     // Constraints are separate from patterns, so a miss must not broaden the search.
     let (mut files_to_search, filtered_file_count) = prefilter_files(

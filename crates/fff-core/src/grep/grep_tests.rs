@@ -87,6 +87,66 @@ fn change_during_index_build_stays_visible() {
 }
 
 #[test]
+fn overlay_writers_can_proceed_during_grep() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracing_subscriber::{Layer, Registry, layer::Context, prelude::*};
+
+    struct OverlayWriter {
+        picker: Arc<FilePicker>,
+        writes: Arc<AtomicUsize>,
+    }
+
+    impl Layer<Registry> for OverlayWriter {
+        fn on_enter(&self, span: &tracing::Id, ctx: Context<'_, Registry>) {
+            if ctx
+                .span(span)
+                .is_some_and(|span| span.name() == "perform_grep")
+                && self.picker.bigram_overlay().unwrap().try_write().is_some()
+            {
+                self.writes.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("notes.txt"), "fresh needle\n").unwrap();
+    let mut picker = FilePicker::new(FilePickerOptions {
+        base_path: root.path().to_string_lossy().into_owned(),
+        watch: false,
+        ..Default::default()
+    })
+    .unwrap();
+    picker.collect_files().unwrap();
+    let builder = BigramIndexBuilder::new(1);
+    let skip = BigramIndexBuilder::new(1);
+    builder.add_file_content(&skip, 0, b"fresh needle\n");
+    picker.set_bigram_index(builder.compress(Some(0)));
+    let picker = Arc::new(picker);
+    let writes = Arc::new(AtomicUsize::new(0));
+    let subscriber = Registry::default().with(OverlayWriter {
+        picker: picker.clone(),
+        writes: writes.clone(),
+    });
+
+    crate::parallelism::SEARCH_THREAD_POOL.install(|| {
+        tracing::subscriber::with_default(subscriber, || {
+            let query = parse_grep_query("needle");
+            let options = GrepSearchOptions::default();
+            assert_eq!(picker.grep(&query, &options).matches.len(), 1);
+            assert_eq!(
+                picker
+                    .multi_grep(&["needle", "absent"], &[], &options)
+                    .matches
+                    .len(),
+                1
+            );
+        });
+    });
+    assert_eq!(writes.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn sparse_matches_after_empty_batches_preserve_pagination() {
     let root = tempfile::tempdir().unwrap();
     for index in 0..1536 {

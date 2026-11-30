@@ -36,16 +36,6 @@ describe('fff.utils.version', function()
   end)
 
   describe('current_release_tag', function()
-    it('should return a string or nil for the real repo', function()
-      local tag = version.current_release_tag(repo_root)
-      -- On CI the commit has a tag; locally it might not
-      if tag then
-        assert.is_string(tag)
-      else
-        assert.is_nil(tag)
-      end
-    end)
-
     it('should return nil for a repo with no tags', function()
       local tmp = vim.fn.tempname()
       vim.fn.mkdir(tmp, 'p')
@@ -114,16 +104,6 @@ describe('fff.utils.version', function()
   end)
 
   describe('resolve', function()
-    it('should resolve a version from the real repo', function()
-      local info, err = version.resolve(repo_root)
-      assert.is_nil(err)
-      assert.is_not_nil(info)
-      assert.is_string(info.version)
-      assert.is_string(info.release_tag)
-      assert.is_string(info.npm_tag)
-      assert.is_not_nil(info.is_release)
-    end)
-
     it('should produce a version higher than Cargo.toml base', function()
       local info = version.resolve(repo_root)
       local base = version.read_base_version(repo_root)

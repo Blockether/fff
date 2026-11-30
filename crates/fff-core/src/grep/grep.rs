@@ -13,6 +13,7 @@ use fff_grep::{
     matcher::{Match, Matcher, NoError},
 };
 use fff_query_parser::{FFFQuery, GrepConfig, QueryParser};
+use parking_lot::RwLock;
 use rayon::prelude::*;
 use smallvec::SmallVec;
 use std::path::Path;
@@ -226,7 +227,7 @@ pub(crate) fn grep_search<'a>(
     options: &GrepSearchOptions,
     budget: &ContentCacheBudget,
     bigram_index: Option<&BigramFilter>,
-    bigram_overlay: Option<&BigramOverlay>,
+    bigram_overlay: Option<&RwLock<BigramOverlay>>,
     abort_signal: &AtomicBool,
     base_path: &Path,
     arena: crate::simd_path::ArenaPtr,
@@ -342,7 +343,7 @@ fn grep_search_parsed<'a>(
     options: &GrepSearchOptions,
     budget: &ContentCacheBudget,
     bigram_index: Option<&BigramFilter>,
-    bigram_overlay: Option<&BigramOverlay>,
+    bigram_overlay: Option<&RwLock<BigramOverlay>>,
     abort_signal: &AtomicBool,
     base_path: &Path,
     arena: crate::simd_path::ArenaPtr,
@@ -359,13 +360,18 @@ fn grep_search_parsed<'a>(
     let casing = options.effective_casing();
     let case_insensitive = casing.is_insensitive_for(&grep_text);
 
-    let base_count = bigram_boundary(bigram_overlay, files.len());
-
     let mut regex_fallback_error: Option<String> = None;
     let regex = match options.mode {
         GrepMode::PlainText => None,
         GrepMode::Fuzzy => {
-            let bigram_candidates = fuzzy_candidates(bigram_index, bigram_overlay, &grep_text);
+            let (bigram_candidates, base_count) = {
+                let guard = bigram_overlay.map(RwLock::read);
+                let overlay = guard.as_deref();
+                (
+                    fuzzy_candidates(bigram_index, overlay, &grep_text),
+                    bigram_boundary(overlay, files.len()),
+                )
+            };
 
             let (mut files_to_search, filtered_file_count) = prefilter_with_filepath_retry(
                 files,
@@ -429,10 +435,15 @@ fn grep_search_parsed<'a>(
 
     // PlainText (or regex-fallback-to-plain): literal bigram query.
     // Regex: decompose the pattern HIR into an AND/OR bigram query tree.
-    let bigram_candidates = if regex.is_none() {
-        literal_candidates(bigram_index, bigram_overlay, &[&effective_pattern])
-    } else {
-        regex_candidates(bigram_index, bigram_overlay, &effective_pattern)
+    let (bigram_candidates, base_count) = {
+        let guard = bigram_overlay.map(RwLock::read);
+        let overlay = guard.as_deref();
+        let candidates = if regex.is_none() {
+            literal_candidates(bigram_index, overlay, &[&effective_pattern])
+        } else {
+            regex_candidates(bigram_index, overlay, &effective_pattern)
+        };
+        (candidates, bigram_boundary(overlay, files.len()))
     };
 
     let (mut files_to_search, filtered_file_count) = prefilter_with_filepath_retry(
