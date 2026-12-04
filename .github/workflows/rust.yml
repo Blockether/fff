@@ -60,6 +60,10 @@ jobs:
         with:
           version: v0.17.0
 
+      - name: Check generated JavaScript API
+        if: runner.os == 'Linux'
+        run: make sync-js-api-check
+
       - name: Run tests
         env:
           RUSTC_WRAPPER: sccache

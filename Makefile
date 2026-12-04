@@ -314,7 +314,7 @@ lint-ts:
 
 lint: lint-rust lint-lua lint-ts
 
-check: format lint
+check: sync-js-api-check format lint
 
 FFF_RELEASE_REPO ?= dmtrKovalenko/fff
 FFF_FORMULA_PATH ?= Formula/fff-mcp.rb

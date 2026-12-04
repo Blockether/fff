@@ -9,7 +9,6 @@ FFF is a file finder, not a completion plugin.
 - Index, score, watch or hot path -> Rust; Neovim integration or UI -> Lua.
 - Lock -> avoid long mutex/RwLock guards.
 - Public Lua -> type annotations and `vim.validate()`.
-- JS API output -> regenerate; no hand edits.
 - UI change -> preserve navigation, selection and preview; test `prompt_position="top"` and `"bottom"` (`picker_updates_spec.lua`). Large change -> executable Neovim test.
 - Rust items -> prefer private. No module or file-header comments.
 
