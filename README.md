@@ -13,6 +13,36 @@ Originally started as [Neovim plugin](#neovim-plugin) people loved, but it turne
 <a href="https://trendshift.io/repositories/26711?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-26711" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/26711" alt="dmtrKovalenko%2Ffff | Trendshift" width="250" height="55"/></a>
 </p>
 
+## Blockether fork
+
+This is the Blockether fork of [dmtrKovalenko/fff](https://github.com/dmtrKovalenko/fff).
+FFF is the work of Dmitriy Kovalenko and the upstream contributors, under the [MIT license](./LICENSE).
+The fork exists for [Vis](https://github.com/Blockether/vis), which uses `fff-search`
+(with `fff-grep` and `fff-query-parser`) as its file index, file picker and grep engine.
+
+- Branch: `blockether/main`. It merges upstream `main` (no rebase) and keeps the changes below.
+- Tags: `v<upstream version>-blockether.<n>`. Vis pins one tag by its Git revision.
+- Vis build: `fff-search` with `default-features = false, features = ["ripgrep"]`, that is the
+  ripgrep walker and no Git backend. CI runs on `blockether/main` and tests that build.
+- The fork publishes no packages. Release jobs run only in the upstream repository.
+
+What the fork adds to `fff-search`:
+
+| Change | API |
+| --- | --- |
+| Caller ignore overlay: extra ignore-file names such as `.rgignore`, always-excluded globs, and globs that include ignored paths again | `ignore::IgnoreOverlay` |
+| Dot-entries in a root without a Git backend, a given or no global excludes file, and `.gitignore` rules outside a repository | `IgnoreOverlay::{include_hidden, global_excludes, ignore_outside_git}` |
+| A build without a Git backend finds the Git root from its `.git` entry | walker |
+| Index without ignore rules, a blocking rescan, and pruned cache folders | `FilePickerOptions::respect_ignore_files`, `SharedFilePicker::rescan_blocking` |
+| Read-your-writes: refresh written paths without a full rescan | `SharedFilePicker::refresh_paths` |
+| A stateless, bounded listing of one folder, also at `/` and `$HOME` | `list_directory`, `list_directory_with` |
+| Search, grep and folder checks in one folder of the index | `fuzzy_search_in_directory`, `grep_in_directory`, `contains_directory` |
+| Grep reads file content into a buffer and never maps it, so a changed file cannot stop the process | grep |
+| Content indexes build on their own thread pool, and grep releases the overlay lock before it scans | index, grep |
+
+To update from upstream: `git fetch upstream && git merge upstream/main` on `blockether/main`,
+then `cargo test -p fff-search` and the Vis build checks in `.github/workflows/rust.yml`.
+
 ---
 
 ## Sponsors
