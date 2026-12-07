@@ -673,6 +673,50 @@ mod tests {
         );
     }
 
+    // Git does not read `.gitignore` outside a repository. A caller can ask for it.
+    #[cfg(feature = "ripgrep")]
+    #[test]
+    fn reads_gitignore_outside_a_repository_on_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join(".gitignore"), "skip.txt\n").unwrap();
+        fs::write(root.join("skip.txt"), "x").unwrap();
+        fs::write(root.join("keep.txt"), "x").unwrap();
+        let walk = |ignore_outside_git| {
+            let overlay = IgnoreOverlay {
+                ignore_outside_git,
+                ..Default::default()
+            }
+            .compile(root);
+            let out = walk_collect_files(
+                root,
+                None,
+                false,
+                true,
+                &overlay,
+                1,
+                &Arc::new(AtomicUsize::new(0)),
+                &Default::default(),
+                None,
+            )
+            .unwrap();
+            let mut names: Vec<String> = out.pairs.into_iter().map(|(_, rel)| rel).collect();
+            names.sort();
+            let mut rules = out
+                .ignore_rules
+                .expect("a root without a backend keeps rules");
+            (
+                names,
+                rules.is_ignored(std::path::Path::new("skip.txt"), false),
+            )
+        };
+        assert_eq!(
+            walk(false),
+            (vec!["keep.txt".into(), "skip.txt".into()], false)
+        );
+        assert_eq!(walk(true), (vec!["keep.txt".into()], true));
+    }
+
     // A caller can give the global excludes file or turn it off. The rules
     // are anchored at the walk root, under every ignore file of the tree.
     #[cfg(feature = "ripgrep")]

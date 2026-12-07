@@ -172,6 +172,9 @@ pub struct IgnoreOverlay {
     /// The global excludes rules. The ripgrep walker anchors them at the
     /// walk root. The zlob walker always reads the Git configuration.
     pub global_excludes: GlobalExcludes,
+    /// Read `.gitignore` and Git exclude rules in a folder that is not in a
+    /// Git repository. Git and ripgrep do not read them there.
+    pub ignore_outside_git: bool,
 }
 
 impl IgnoreOverlay {
@@ -182,6 +185,7 @@ impl IgnoreOverlay {
             && self.unignore_globs.is_empty()
             && !self.include_hidden
             && self.global_excludes == GlobalExcludes::Git
+            && !self.ignore_outside_git
     }
 
     /// Apply the global excludes rules and the custom ignore-file names to
@@ -189,6 +193,7 @@ impl IgnoreOverlay {
     #[cfg(feature = "ripgrep")]
     pub(crate) fn configure(&self, builder: &mut ::ignore::WalkBuilder, root: &Path) {
         builder.current_dir(root);
+        builder.require_git(!self.ignore_outside_git);
         builder.git_global(self.global_excludes == GlobalExcludes::Git);
         if let GlobalExcludes::File(path) = &self.global_excludes
             && path.is_file()
