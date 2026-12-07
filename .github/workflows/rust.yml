@@ -12,6 +12,7 @@ on:
     paths-ignore:
       - '**.md'
       - 'doc/**'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
