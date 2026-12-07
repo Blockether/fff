@@ -628,7 +628,6 @@ mod tests {
     fn includes_hidden_entries_without_a_git_backend() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        fs::create_dir(root.join(".git")).unwrap();
         fs::create_dir(root.join(".github")).unwrap();
         fs::write(root.join(".github/ci.yml"), "x").unwrap();
         fs::write(root.join(".env.example"), "x").unwrap();
@@ -670,6 +669,56 @@ mod tests {
                 ],
                 true
             )
+        );
+    }
+
+    // A build without a Git backend finds the repository from its `.git`
+    // entry: the walk keeps dot-entries and the non-Git folder defaults stay off.
+    #[cfg(all(
+        feature = "ripgrep",
+        not(any(feature = "gitoxide", feature = "libgit2"))
+    ))]
+    #[test]
+    fn finds_a_git_root_without_a_git_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join("src/.config")).unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::write(root.join("src/.config/a.toml"), "x").unwrap();
+        fs::write(root.join("node_modules/pkg/index.js"), "x").unwrap();
+        fs::write(root.join("src/main.rs"), "x").unwrap();
+        let out = walk_collect_files(
+            &root.join("src"),
+            None,
+            false,
+            true,
+            &IgnoreOverlay::default().compile(&root.join("src")),
+            1,
+            &Arc::new(AtomicUsize::new(0)),
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        let mut names: Vec<String> = out.pairs.into_iter().map(|(_, rel)| rel).collect();
+        names.sort();
+        assert_eq!(names, [".config/a.toml", "main.rs"]);
+        let out = walk_collect_files(
+            &root,
+            None,
+            false,
+            true,
+            &IgnoreOverlay::default().compile(&root),
+            1,
+            &Arc::new(AtomicUsize::new(0)),
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            out.pairs
+                .iter()
+                .any(|(_, rel)| rel == "node_modules/pkg/index.js")
         );
     }
 
@@ -753,7 +802,12 @@ mod tests {
                 None,
             )
             .unwrap();
-            let mut names: Vec<String> = out.pairs.into_iter().map(|(_, rel)| rel).collect();
+            let mut names: Vec<String> = out
+                .pairs
+                .into_iter()
+                .map(|(_, rel)| rel)
+                .filter(|rel| !rel.starts_with('.'))
+                .collect();
             names.sort();
             let mut rules = out
                 .ignore_rules

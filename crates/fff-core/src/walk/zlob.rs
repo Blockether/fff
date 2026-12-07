@@ -41,7 +41,8 @@ pub(crate) fn walk_collect_files(
     if !overlay.is_empty() {
         tracing::warn!("ignore overlay is unsupported by the zlob walker; ignoring it");
     }
-    let use_non_git_defaults = backend.is_none() && !ignore_options.disable_git;
+    let use_non_git_defaults =
+        crate::ignore::is_non_git_root(base_path, backend) && !ignore_options.disable_git;
     let mut flags = if respect_ignore_files {
         WalkFlags::GITIGNORE
     } else {

@@ -30,7 +30,7 @@ pub(crate) struct ScmWorkspace {
 }
 
 impl ScmWorkspace {
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "gitoxide", feature = "libgit2")))]
     pub(crate) fn discover(path: &Path) -> Option<Self> {
         ScmBackend::configured().discover(path)
     }

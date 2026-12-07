@@ -82,6 +82,19 @@ pub(crate) const CACHE_DIRS: &[&str] = &[
     ".gradle",
 ];
 
+/// True when a walk of `base_path` uses the defaults of a root outside Git:
+/// it skips dot-entries and [`IGNORED_DIRS`]. A build without a Git backend
+/// finds the repository from a `.git` entry in the base or above it.
+pub(crate) fn is_non_git_root(base_path: &Path, backend: Option<crate::scm::ScmBackend>) -> bool {
+    if backend.is_some() {
+        return false;
+    }
+    cfg!(any(feature = "gitoxide", feature = "libgit2"))
+        || !base_path
+            .ancestors()
+            .any(|path| path.join(".git").symlink_metadata().is_ok())
+}
+
 /// True when `name` is a directory component that only ever holds cache bytes.
 pub(crate) fn is_cache_dir_name(name: &str) -> bool {
     CACHE_DIRS.contains(&name)

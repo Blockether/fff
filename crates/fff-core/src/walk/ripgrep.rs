@@ -1,6 +1,7 @@
 use crate::file_picker::FilePickerIgnoreOptions;
 use crate::ignore::{
-    CompiledIgnoreOverlay, has_cache_dir_component, is_cache_dir_name, non_git_repo_overrides,
+    CompiledIgnoreOverlay, has_cache_dir_component, is_cache_dir_name, is_non_git_root,
+    non_git_repo_overrides,
 };
 use crate::scm::{ScmBackend, is_metadata_path};
 use crate::types::FileItem;
@@ -26,10 +27,11 @@ pub(crate) fn walk_collect_files(
     _ignore_options: &FilePickerIgnoreOptions,
     _scope: Option<&Path>,
 ) -> crate::Result<WalkOutput> {
+    let non_git = is_non_git_root(base_path, backend);
     let mut walk_builder = WalkBuilder::new(base_path);
     walk_builder
         // this is a very important guard for the user opening ~/ or other root non-git dir
-        .hidden(backend.is_none() && !overlay.source().include_hidden)
+        .hidden(non_git && !overlay.source().include_hidden)
         .git_ignore(respect_ignore_files)
         .git_exclude(respect_ignore_files)
         .git_global(respect_ignore_files)
@@ -44,9 +46,7 @@ pub(crate) fn walk_collect_files(
         overlay.source().configure(&mut walk_builder, base_path);
     }
 
-    if backend.is_none()
-        && let Some(overrides) = non_git_repo_overrides(base_path)
-    {
+    if non_git && let Some(overrides) = non_git_repo_overrides(base_path) {
         walk_builder.overrides(overrides);
     }
 

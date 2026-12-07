@@ -95,7 +95,9 @@ jobs:
       - name: Test the Vis build (ripgrep walker, no Git backend)
         env:
           RUSTC_WRAPPER: sccache
-        run: cargo test --locked -p fff-search --no-default-features --features ripgrep --lib -- walk:: list:: ignore::
+        run: |
+          cargo clippy --locked -p fff-search --no-default-features --features ripgrep --all-targets -- -D warnings
+          cargo test --locked -p fff-search --no-default-features --features ripgrep --lib -- walk:: list:: ignore::
 
   stress-test:
     name: Fuzz Tests
