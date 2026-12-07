@@ -8,12 +8,12 @@ use std::ptr;
 use fff::file_picker::FilePicker;
 use fff::git::format_git_status;
 use fff::{
-    DirItem, DirSearchResult, FileItem, GrepMatch, GrepResult, ListEntry, Location, MixedItemRef,
+    DirItem, DirSearchResult, FileItem, GrepMatch, GrepResult, Location, MixedItemRef,
     MixedSearchResult, Score, SearchResult,
 };
 
 /// Current used version of [`FffCreateOptions`].
-pub const FFF_CREATE_OPTIONS_VERSION: u32 = 5;
+pub const FFF_CREATE_OPTIONS_VERSION: u32 = 3;
 
 /// Append-only options for `fff_create_instance_with`.
 #[repr(C)]
@@ -27,7 +27,7 @@ pub struct FffCreateOptions {
     pub frecency_db_path: *const c_char,
     /// Query history LMDB database path. NULL/empty to skip query tracking.
     pub history_db_path: *const c_char,
-    /// No effect: a search reads file content and keeps none of it.
+    /// Pre-populate mmap caches for top-frecency files after the initial scan.
     pub enable_mmap_cache: bool,
     /// Build content index after the initial scan for faster grep.
     pub enable_content_indexing: bool,
@@ -40,11 +40,11 @@ pub struct FffCreateOptions {
     /// Log level: `"trace" | "debug" | "info" | "warn" | "error"`.
     /// NULL/empty defaults to `"info"`. Ignored when `log_file_path` is unset.
     pub log_level: *const c_char,
-    /// No effect: a search keeps no file content.
+    /// Content cache file-count cap. 0 = auto.
     pub cache_budget_max_files: u64,
-    /// No effect: a search keeps no file content.
+    /// Content cache byte cap. 0 = auto.
     pub cache_budget_max_bytes: u64,
-    /// Largest file that a search reads, in bytes. 0 = auto.
+    /// Per-file byte cap inside the content cache. 0 = auto.
     pub cache_budget_max_file_size: u64,
     /// Allow indexing the filesystem root (`/`). Off by default: root is rarely
     /// intended and floods the watcher with churn.
@@ -56,35 +56,12 @@ pub struct FffCreateOptions {
     /// external loop protection cyclic symlinks can wedge the watcher.
     pub follow_symlinks: bool,
     // ----- v3 fields -----
-    /// Respect `.gitignore` / `.ignore` / `.git/info/exclude` and the global
-    /// gitignore while scanning and while applying watcher updates. `true` by
-    /// default; set to `false` for a "no ignore" index that still prunes
-    /// `.git` and, outside a repo, hidden + well-known non-code directories.
-    ///
-    /// Callers with `version < 3` are treated as `true`.
-    pub respect_ignore_files: bool,
-    // ----- v4 fields -----
-    /// Extra ignore-file names to honor per directory, newline-separated
-    /// (e.g. `".rgignore"`). `.gitignore` / `.ignore` are always honored when
-    /// `respect_ignore_files` is set; this adds names the `ignore` crate does
-    /// not register on its own. NULL/empty = none.
-    pub custom_ignore_filenames: *const c_char,
-    /// Extra gitignore-syntax patterns, newline-separated, that EXCLUDE files
-    /// even when no ignore file mentions them. Applied regardless of
-    /// `respect_ignore_files`. NULL/empty = none.
-    pub exclude_globs: *const c_char,
-    /// Gitignore-syntax patterns, newline-separated, that RE-INCLUDE files an
-    /// ignore file dropped (whitelist; loses to `exclude_globs`). Ignored when
-    /// `respect_ignore_files` is false — nothing was ignored to begin with.
-    pub unignore_globs: *const c_char,
-    // ----- v5 fields -----
     /// Additional newline-separated `.gitignore` rules. NULL for none. Requires zlob.
     pub extra_ignore: *const c_char,
     /// Skip Git integration and Git ignore rules. Requires zlob.
     pub disable_git: bool,
     /// Skip rules from `.ignore` files. Requires zlob.
     pub disable_ignore_files: bool,
-    // ----- new version 6+ fields go here, ALWAYS appended -----
 }
 
 impl FffCreateOptions {
@@ -106,10 +83,6 @@ impl FffCreateOptions {
             enable_fs_root_scanning: false,
             enable_home_dir_scanning: false,
             follow_symlinks: false,
-            respect_ignore_files: true,
-            custom_ignore_filenames: ptr::null(),
-            exclude_globs: ptr::null(),
-            unignore_globs: ptr::null(),
             extra_ignore: ptr::null(),
             disable_git: false,
             disable_ignore_files: false,
@@ -119,9 +92,7 @@ impl FffCreateOptions {
     pub(crate) unsafe fn read_versioned(opts: *const Self, version: u32) -> Self {
         let prefix_len = match version {
             1 => offset_of!(Self, follow_symlinks),
-            2 => offset_of!(Self, respect_ignore_files),
-            3 => offset_of!(Self, respect_ignore_files) + size_of::<bool>(),
-            4 => offset_of!(Self, extra_ignore),
+            2 => offset_of!(Self, follow_symlinks) + size_of::<bool>(),
             _ => return unsafe { opts.read() },
         };
 
@@ -830,75 +801,6 @@ impl From<fff::file_picker::ScanProgress> for FffScanProgress {
     }
 }
 
-/// One entry of a directory listing returned by `fff_list_directory`. Strings
-/// are owned by the parent `FffListResult`; free everything with
-/// `fff_free_list_result`.
-#[repr(C)]
-pub struct FffListItem {
-    /// `/`-separated path relative to the listed directory.
-    pub relative_path: *mut c_char,
-    /// Last path segment.
-    pub name: *mut c_char,
-    /// `1` for an immediate child.
-    pub depth: u32,
-    /// True for a directory, including a symlink pointing at one.
-    pub is_dir: bool,
-    /// Bytes for files, `0` for directories or when unknown.
-    pub size: u64,
-    /// Modification time in whole seconds since the Unix epoch, `0` when unknown.
-    pub modified: u64,
-}
-
-impl FffListItem {
-    pub fn from_entry(entry: &ListEntry) -> Self {
-        FffListItem {
-            relative_path: cstring_new(&entry.relative_path),
-            name: cstring_new(&entry.name),
-            depth: entry.depth as u32,
-            is_dir: entry.is_dir,
-            size: entry.size,
-            modified: entry.modified,
-        }
-    }
-
-    /// ## Safety
-    /// All string pointers must have been allocated by the rust side
-    pub unsafe fn free_strings(&mut self) {
-        unsafe {
-            if !self.relative_path.is_null() {
-                drop(CString::from_raw(self.relative_path));
-            }
-            if !self.name.is_null() {
-                drop(CString::from_raw(self.name));
-            }
-        }
-    }
-}
-
-/// Directory listing returned by `fff_list_directory`;
-/// free with `fff_free_list_result`.
-#[repr(C)]
-pub struct FffListResult {
-    /// Heap array of `FffListItem` (length = `count`), sorted by relative path.
-    pub items: *mut FffListItem,
-    /// Number of items in the array.
-    pub count: u32,
-}
-
-impl FffListResult {
-    /// Convert core [`ListEntry`]s into a heap-allocated `FffListResult`.
-    pub fn from_entries(entries: &[ListEntry]) -> *mut Self {
-        let items: Vec<FffListItem> = entries.iter().map(FffListItem::from_entry).collect();
-        let count = items.len() as u32;
-        let (items_ptr, _) = vec_to_raw(items);
-
-        Box::into_raw(Box::new(FffListResult {
-            items: items_ptr,
-            count,
-        }))
-    }
-}
-
 #[cfg(test)]
 mod options_layout_tests {
     use super::FffCreateOptions;
@@ -912,7 +814,7 @@ mod options_layout_tests {
         assert_eq!(size_of::<crate::LegacyCreateOptions>(), 88);
         assert_eq!(align_of::<crate::LegacyCreateOptions>(), 8);
         assert_eq!(offset_of!(crate::LegacyCreateOptions, follow_symlinks), 82);
-        assert_eq!(size_of::<FffCreateOptions>(), 128);
+        assert_eq!(size_of::<FffCreateOptions>(), 104);
         assert_eq!(align_of::<FffCreateOptions>(), 8);
 
         assert_eq!(offset_of!(FffCreateOptions, version), 0);
@@ -931,14 +833,8 @@ mod options_layout_tests {
         assert_eq!(offset_of!(FffCreateOptions, enable_fs_root_scanning), 80);
         assert_eq!(offset_of!(FffCreateOptions, enable_home_dir_scanning), 81);
         assert_eq!(offset_of!(FffCreateOptions, follow_symlinks), 82);
-        assert_eq!(offset_of!(FffCreateOptions, respect_ignore_files), 83);
-        // ----- v4 -----
-        assert_eq!(offset_of!(FffCreateOptions, custom_ignore_filenames), 88);
-        assert_eq!(offset_of!(FffCreateOptions, exclude_globs), 96);
-        assert_eq!(offset_of!(FffCreateOptions, unignore_globs), 104);
-        // ----- v5 -----
-        assert_eq!(offset_of!(FffCreateOptions, extra_ignore), 112);
-        assert_eq!(offset_of!(FffCreateOptions, disable_git), 120);
-        assert_eq!(offset_of!(FffCreateOptions, disable_ignore_files), 121);
+        assert_eq!(offset_of!(FffCreateOptions, extra_ignore), 88);
+        assert_eq!(offset_of!(FffCreateOptions, disable_git), 96);
+        assert_eq!(offset_of!(FffCreateOptions, disable_ignore_files), 97);
     }
 }

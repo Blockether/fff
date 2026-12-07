@@ -3,7 +3,7 @@ FFF is a file finder, not a completion plugin.
 
 ## Invariants
 - Keep public Rust, C, Lua and Bun APIs compatible.
-- `fff-core::list_directory` / `fff_list_directory`: stateless, bounded-depth, one directory, ignore rules, no index; works at root and home (`lists_a_filesystem_root_and_a_home_directory`).
+- `fff-core::list_directory`: stateless, bounded-depth, one directory, ignore rules, no index; works at root and home (`lists_a_filesystem_root_and_a_home_directory`).
 
 ## Decide
 - Index, score, watch or hot path -> Rust; Neovim integration or UI -> Lua.

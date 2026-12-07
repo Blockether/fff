@@ -418,9 +418,9 @@ const RES_HANDLE = 16; // *mut c_void (8)
 const RES_INT_VALUE = 24; // i64         (8)
 
 // MUST match `FffCreateOptions` in ffi_types.rs.
-const FFF_CREATE_OPTIONS_VERSION = 5;
+const FFF_CREATE_OPTIONS_VERSION = 3;
 const LEGACY_CREATE_OPTIONS_VERSION = 1;
-const FFF_CREATE_OPTIONS_SIZE = 128;
+const FFF_CREATE_OPTIONS_SIZE = 104;
 const FCO_VERSION = 0;
 const FCO_BASE_PATH = 8;
 const FCO_FRECENCY_DB_PATH = 16;
@@ -436,10 +436,9 @@ const FCO_CACHE_BUDGET_MAX_BYTES = 64;
 const FCO_CACHE_BUDGET_MAX_FILE_SIZE = 72;
 const FCO_ENABLE_FS_ROOT_SCANNING = 80;
 const FCO_ENABLE_HOME_DIR_SCANNING = 81;
-const FCO_RESPECT_IGNORE_FILES = 83;
-const FCO_EXTRA_IGNORE = 112;
-const FCO_DISABLE_GIT = 120;
-const FCO_DISABLE_IGNORE_FILES = 121;
+const FCO_EXTRA_IGNORE = 88;
+const FCO_DISABLE_GIT = 96;
+const FCO_DISABLE_IGNORE_FILES = 97;
 
 function readResultEnvelope(
   resultPtr: Pointer | null,
@@ -581,7 +580,6 @@ export function ffiCreate(
   opts.writeBigUInt64LE(cacheBudgetMaxFileSize, FCO_CACHE_BUDGET_MAX_FILE_SIZE);
   opts.writeUInt8(enableFsRootScanning ? 1 : 0, FCO_ENABLE_FS_ROOT_SCANNING);
   opts.writeUInt8(enableHomeDirScanning ? 1 : 0, FCO_ENABLE_HOME_DIR_SCANNING);
-  opts.writeUInt8(1, FCO_RESPECT_IGNORE_FILES);
   writePtrLE(opts, FCO_EXTRA_IGNORE, extraIgnoreCStr);
   opts.writeUInt8(disableGit ? 1 : 0, FCO_DISABLE_GIT);
   opts.writeUInt8(disableIgnoreFiles ? 1 : 0, FCO_DISABLE_IGNORE_FILES);

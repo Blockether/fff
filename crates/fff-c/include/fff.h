@@ -12,7 +12,7 @@
 /**
  * Current used version of [`FffCreateOptions`].
  */
-#define FFF_CREATE_OPTIONS_VERSION 5
+#define FFF_CREATE_OPTIONS_VERSION 3
 
 /**
  * Current version of [`FffWatchOptions`].
@@ -86,7 +86,7 @@ typedef struct FffCreateOptions {
    */
   const char *history_db_path;
   /**
-   * No effect: a search reads file content and keeps none of it.
+   * Pre-populate mmap caches for top-frecency files after the initial scan.
    */
   bool enable_mmap_cache;
   /**
@@ -111,15 +111,15 @@ typedef struct FffCreateOptions {
    */
   const char *log_level;
   /**
-   * No effect: a search keeps no file content.
+   * Content cache file-count cap. 0 = auto.
    */
   uint64_t cache_budget_max_files;
   /**
-   * No effect: a search keeps no file content.
+   * Content cache byte cap. 0 = auto.
    */
   uint64_t cache_budget_max_bytes;
   /**
-   * Largest file that a search reads, in bytes. 0 = auto.
+   * Per-file byte cap inside the content cache. 0 = auto.
    */
   uint64_t cache_budget_max_file_size;
   /**
@@ -136,34 +136,6 @@ typedef struct FffCreateOptions {
    * external loop protection cyclic symlinks can wedge the watcher.
    */
   bool follow_symlinks;
-  /**
-   * Respect `.gitignore` / `.ignore` / `.git/info/exclude` and the global
-   * gitignore while scanning and while applying watcher updates. `true` by
-   * default; set to `false` for a "no ignore" index that still prunes
-   * `.git` and, outside a repo, hidden + well-known non-code directories.
-   *
-   * Callers with `version < 3` are treated as `true`.
-   */
-  bool respect_ignore_files;
-  /**
-   * Extra ignore-file names to honor per directory, newline-separated
-   * (e.g. `".rgignore"`). `.gitignore` / `.ignore` are always honored when
-   * `respect_ignore_files` is set; this adds names the `ignore` crate does
-   * not register on its own. NULL/empty = none.
-   */
-  const char *custom_ignore_filenames;
-  /**
-   * Extra gitignore-syntax patterns, newline-separated, that EXCLUDE files
-   * even when no ignore file mentions them. Applied regardless of
-   * `respect_ignore_files`. NULL/empty = none.
-   */
-  const char *exclude_globs;
-  /**
-   * Gitignore-syntax patterns, newline-separated, that RE-INCLUDE files an
-   * ignore file dropped (whitelist; loses to `exclude_globs`). Ignored when
-   * `respect_ignore_files` is false — nothing was ignored to begin with.
-   */
-  const char *unignore_globs;
   /**
    * Additional newline-separated `.gitignore` rules. NULL for none. Requires zlob.
    */
@@ -379,53 +351,6 @@ typedef struct FffDirSearchResult {
 } FffDirSearchResult;
 
 /**
- * One entry of a directory listing returned by `fff_list_directory`. Strings
- * are owned by the parent `FffListResult`; free everything with
- * `fff_free_list_result`.
- */
-typedef struct FffListItem {
-  /**
-   * `/`-separated path relative to the listed directory.
-   */
-  char *relative_path;
-  /**
-   * Last path segment.
-   */
-  char *name;
-  /**
-   * `1` for an immediate child.
-   */
-  uint32_t depth;
-  /**
-   * True for a directory, including a symlink pointing at one.
-   */
-  bool is_dir;
-  /**
-   * Bytes for files, `0` for directories or when unknown.
-   */
-  uint64_t size;
-  /**
-   * Modification time in whole seconds since the Unix epoch, `0` when unknown.
-   */
-  uint64_t modified;
-} FffListItem;
-
-/**
- * Directory listing returned by `fff_list_directory`;
- * free with `fff_free_list_result`.
- */
-typedef struct FffListResult {
-  /**
-   * Heap array of `FffListItem` (length = `count`), sorted by relative path.
-   */
-  struct FffListItem *items;
-  /**
-   * Number of items in the array.
-   */
-  uint32_t count;
-} FffListResult;
-
-/**
  * A single item in a mixed (files + directories) search result.
  * `item_type`: 0 = file, 1 = directory. Strings are owned by the parent
  * `FffMixedSearchResult`.
@@ -632,23 +557,6 @@ struct FffResult *fff_search(void *fff_handle,
                              uint32_t min_combo_count);
 
 /**
- * [`fff_search`] restricted to a literal directory relative to the index base.
- * A null or empty `directory` searches the whole index. Results keep index-relative paths.
- *
- * # Safety
- * Same as [`fff_search`]. A non-null `directory` must point to a null-terminated UTF-8 string.
- */
-struct FffResult *fff_search_in_directory(void *fff_handle,
-                                          const char *query,
-                                          const char *current_file,
-                                          uint32_t max_threads,
-                                          uint32_t page_index,
-                                          uint32_t page_size,
-                                          int32_t combo_boost_multiplier,
-                                          uint32_t min_combo_count,
-                                          const char *directory);
-
-/**
  * Glob-only search: filter indexed files by a single glob pattern (passed
  * through verbatim, no query parsing), rank by frecency, and paginate.
  *
@@ -667,21 +575,6 @@ struct FffResult *fff_glob(void *fff_handle,
                            uint32_t page_size);
 
 /**
- * [`fff_glob`] restricted to a literal directory relative to the index base.
- * A null or empty `directory` searches the whole index. Results keep index-relative paths.
- *
- * # Safety
- * Same as [`fff_glob`]. A non-null `directory` must point to a null-terminated UTF-8 string.
- */
-struct FffResult *fff_glob_in_directory(void *fff_handle,
-                                        const char *pattern,
-                                        const char *current_file,
-                                        uint32_t max_threads,
-                                        uint32_t page_index,
-                                        uint32_t page_size,
-                                        const char *directory);
-
-/**
  * Perform fuzzy search on indexed directories.
  *
  * `current_file` is used for distance scoring (NULL/empty to skip).
@@ -697,71 +590,6 @@ struct FffResult *fff_search_directories(void *fff_handle,
                                          uint32_t max_threads,
                                          uint32_t page_index,
                                          uint32_t page_size);
-
-/**
- * [`fff_search_directories`] restricted to a literal directory relative to the index base.
- * A null or empty `directory` searches the whole index. Results keep index-relative paths.
- *
- * # Safety
- * Same as [`fff_search_directories`]. A non-null `directory` must point to a null-terminated UTF-8 string.
- */
-struct FffResult *fff_search_directories_in_directory(void *fff_handle,
-                                                      const char *query,
-                                                      const char *current_file,
-                                                      uint32_t max_threads,
-                                                      uint32_t page_index,
-                                                      uint32_t page_size,
-                                                      const char *directory);
-
-/**
- * Report whether the index contains a live entry for a literal relative directory.
- * Returns 1 for present, 0 otherwise.
- *
- * # Safety
- * `fff_handle` must be a valid instance pointer. `directory` must point to a
- * null-terminated UTF-8 string.
- */
-uint32_t fff_contains_directory(void *fff_handle, const char *directory);
-
-/**
- * List ONE directory, without indexing anything.
- *
- * This is the answer to "what is in this directory", and unlike
- * `fff_create_instance` it works everywhere — including a filesystem root or
- * a home directory, which a picker refuses to index. Ignore files and cache
- * directories are honored exactly as in a walk.
- *
- * `max_depth` 0 picks the default (1 = the immediate children).
- *
- * Returns a `FffResult` whose handle is a `FffListResult`, freed with
- * `fff_free_list_result`.
- *
- * ## Safety
- * * `path` must be a valid null-terminated UTF-8 string.
- */
-struct FffResult *fff_list_directory(const char *path,
-                                     uint32_t max_depth,
-                                     bool include_hidden,
-                                     bool respect_ignore_files,
-                                     bool follow_symlinks);
-
-/**
- * List one directory with caller ignore rules and no index.
- *
- * Overlay strings contain newline-separated patterns. Exclusions take precedence.
- * The depth bound applies to re-included trees too.
- *
- * ## Safety
- * `path` must be valid UTF-8. Overlay pointers must be valid UTF-8 or NULL.
- */
-struct FffResult *fff_list_directory_with(const char *path,
-                                          uint32_t max_depth,
-                                          bool include_hidden,
-                                          bool respect_ignore_files,
-                                          bool follow_symlinks,
-                                          const char *custom_ignore_filenames,
-                                          const char *exclude_globs,
-                                          const char *unignore_globs);
 
 /**
  * Perform a mixed fuzzy search across both files and directories.
@@ -831,28 +659,6 @@ struct FffResult *fff_live_grep_ex(void *fff_handle,
                                    uint8_t classify_definitions);
 
 /**
- * [`fff_live_grep_ex`] restricted to a literal directory relative to the index base.
- * A null or empty `directory` searches the whole index. Results keep index-relative paths.
- *
- * # Safety
- * Same as [`fff_live_grep_ex`]. A non-null `directory` must point to a null-terminated UTF-8 string.
- */
-struct FffResult *fff_live_grep_in_directory(void *fff_handle,
-                                             const char *query,
-                                             uint8_t mode,
-                                             uint64_t max_file_size,
-                                             uint32_t max_matches_per_file,
-                                             bool smart_case,
-                                             uint32_t file_offset,
-                                             uint32_t page_limit,
-                                             uint64_t time_budget_ms,
-                                             bool enforce_time_budget,
-                                             uint32_t before_context,
-                                             uint32_t after_context,
-                                             uint8_t classify_definitions,
-                                             const char *directory);
-
-/**
  * Multi-pattern OR search (SIMD Aho-Corasick): lines matching ANY pattern.
  *
  * `patterns_joined` is `\n`-separated (e.g. `"foo\nbar"`); `constraints` is an
@@ -903,38 +709,6 @@ struct FffResult *fff_multi_grep_ex(void *fff_handle,
  * `fff_handle` must be a valid instance pointer from `fff_create_instance`.
  */
 struct FffResult *fff_scan_files(void *fff_handle);
-
-/**
- * Rescan the file index and BLOCK until the fresh index is queryable.
- *
- * Read-your-writes: after this returns `1`, a `fff_live_grep` sees files and
- * content written before the call. `fff_scan_files` + `fff_wait_for_scan`
- * does NOT give that guarantee (the trigger is dropped while a previous
- * post-scan is active, and the wait ends before content indexing does).
- *
- * Returns an int result: `1` when the rescan completed, `0` on timeout.
- *
- * ## Safety
- * `fff_handle` must be a valid instance pointer from `fff_create_instance`.
- */
-struct FffResult *fff_rescan_blocking(void *fff_handle, uint64_t timeout_ms);
-
-/**
- * Apply changes at the given paths now and BLOCK until queries see them.
- *
- * Read-your-writes after the caller's own writes, without a rescan: it costs a
- * stat and a read for each path and does not wait for the content index. A
- * deleted path leaves the index; a new directory is indexed; an ignore file
- * change starts a full rescan and the call waits for its walk.
- *
- * `paths` is a `\n`-separated list of absolute paths; lines are not trimmed.
- * Returns an int result: `1` when the changes are visible, `0` on timeout.
- *
- * ## Safety
- * `fff_handle` must be a valid instance pointer from `fff_create_instance`.
- * `paths` must be NULL or a valid null-terminated UTF-8 string.
- */
-struct FffResult *fff_refresh_paths(void *fff_handle, const char *paths, uint64_t timeout_ms);
 
 /**
  * Check if a scan is currently in progress.
@@ -1133,24 +907,6 @@ const struct FffDirItem *fff_dir_search_result_get_item(const struct FffDirSearc
  */
 const struct FffScore *fff_dir_search_result_get_score(const struct FffDirSearchResult *result,
                                                        uint32_t index);
-
-/**
- * Free a directory listing returned by `fff_list_directory`.
- *
- * ## Safety
- * `result` must be a valid pointer previously returned via `FffResult.handle`
- * from `fff_list_directory`, or null (no-op).
- */
-void fff_free_list_result(struct FffListResult *result);
-
-/**
- * Get a pointer to the `index`-th `FffListItem` in a directory listing.
- *
- * ## Safety
- * `result` must be a valid `FffListResult` pointer from `fff_list_directory`.
- */
-const struct FffListItem *fff_list_result_get_item(const struct FffListResult *result,
-                                                   uint32_t index);
 
 /**
  * Free a mixed search result returned by `fff_search_mixed`.
@@ -1640,226 +1396,6 @@ uint32_t fff_grep_result_get_next_file_offset(const struct FffGrepResult *r);
  * `r` must be a valid `FffGrepResult` pointer or null.
  */
 const char *fff_grep_result_get_regex_fallback_error(const struct FffGrepResult *r);
-
-/**
- * Relative path of a directory item; null if `item` is null. Do not free.
- *
- * # Safety
- * `item` must be a valid `FffDirItem` pointer or null.
- */
-const char *fff_dir_item_get_relative_path(const struct FffDirItem *item);
-
-/**
- * Last path segment of a directory item; null if `item` is null. Do not free.
- *
- * # Safety
- * `item` must be a valid `FffDirItem` pointer or null.
- */
-const char *fff_dir_item_get_dir_name(const struct FffDirItem *item);
-
-/**
- * Maximum child access-frecency score for a directory item; `0` if `item` is null.
- *
- * # Safety
- * `item` must be a valid `FffDirItem` pointer or null.
- */
-int32_t fff_dir_item_get_max_access_frecency(const struct FffDirItem *item);
-
-/**
- * Number of returned directories; `0` if `result` is null.
- *
- * # Safety
- * `result` must be a valid `FffDirSearchResult` pointer or null.
- */
-uint32_t fff_dir_search_result_get_count(const struct FffDirSearchResult *result);
-
-/**
- * Total directories matching the query before pagination; `0` if `result` is null.
- *
- * # Safety
- * `result` must be a valid `FffDirSearchResult` pointer or null.
- */
-uint32_t fff_dir_search_result_get_total_matched(const struct FffDirSearchResult *result);
-
-/**
- * Total indexed directories; `0` if `result` is null.
- *
- * # Safety
- * `result` must be a valid `FffDirSearchResult` pointer or null.
- */
-uint32_t fff_dir_search_result_get_total_dirs(const struct FffDirSearchResult *result);
-
-/**
- * Whether a mixed item is a directory; false if `item` is null.
- *
- * # Safety
- * `item` must be a valid `FffMixedItem` pointer or null.
- */
-bool fff_mixed_item_get_is_directory(const struct FffMixedItem *item);
-
-/**
- * Relative path of a mixed item; null if `item` is null. Do not free.
- *
- * # Safety
- * `item` must be a valid `FffMixedItem` pointer or null.
- */
-const char *fff_mixed_item_get_relative_path(const struct FffMixedItem *item);
-
-/**
- * Display name of a mixed item; null if `item` is null. Do not free.
- *
- * # Safety
- * `item` must be a valid `FffMixedItem` pointer or null.
- */
-const char *fff_mixed_item_get_display_name(const struct FffMixedItem *item);
-
-/**
- * Git status of a mixed item; null if unavailable or `item` is null. Do not free.
- *
- * # Safety
- * `item` must be a valid `FffMixedItem` pointer or null.
- */
-const char *fff_mixed_item_get_git_status(const struct FffMixedItem *item);
-
-/**
- * Size of a mixed file item, or `0` for directories/null.
- *
- * # Safety
- * `item` must be a valid `FffMixedItem` pointer or null.
- */
-uint64_t fff_mixed_item_get_size(const struct FffMixedItem *item);
-
-/**
- * Modification timestamp of a mixed file item, or `0` for directories/null.
- *
- * # Safety
- * `item` must be a valid `FffMixedItem` pointer or null.
- */
-uint64_t fff_mixed_item_get_modified(const struct FffMixedItem *item);
-
-/**
- * Access frecency score of a mixed item, or `0` if `item` is null.
- *
- * # Safety
- * `item` must be a valid `FffMixedItem` pointer or null.
- */
-int64_t fff_mixed_item_get_access_frecency_score(const struct FffMixedItem *item);
-
-/**
- * Modification frecency score of a mixed file item, or `0` for directories/null.
- *
- * # Safety
- * `item` must be a valid `FffMixedItem` pointer or null.
- */
-int64_t fff_mixed_item_get_modification_frecency_score(const struct FffMixedItem *item);
-
-/**
- * Total frecency score of a mixed file item, or `0` for directories/null.
- *
- * # Safety
- * `item` must be a valid `FffMixedItem` pointer or null.
- */
-int64_t fff_mixed_item_get_total_frecency_score(const struct FffMixedItem *item);
-
-/**
- * Whether a mixed item is binary; false if `item` is null.
- *
- * # Safety
- * `item` must be a valid `FffMixedItem` pointer or null.
- */
-bool fff_mixed_item_get_is_binary(const struct FffMixedItem *item);
-
-/**
- * Number of returned mixed items; `0` if `result` is null.
- *
- * # Safety
- * `result` must be a valid `FffMixedSearchResult` pointer or null.
- */
-uint32_t fff_mixed_search_result_get_count(const struct FffMixedSearchResult *result);
-
-/**
- * Total mixed items matching the query before pagination; `0` if `result` is null.
- *
- * # Safety
- * `result` must be a valid `FffMixedSearchResult` pointer or null.
- */
-uint32_t fff_mixed_search_result_get_total_matched(const struct FffMixedSearchResult *result);
-
-/**
- * Total indexed files represented by a mixed result; `0` if `result` is null.
- *
- * # Safety
- * `result` must be a valid `FffMixedSearchResult` pointer or null.
- */
-uint32_t fff_mixed_search_result_get_total_files(const struct FffMixedSearchResult *result);
-
-/**
- * Total indexed directories represented by a mixed result; `0` if `result` is null.
- *
- * # Safety
- * `result` must be a valid `FffMixedSearchResult` pointer or null.
- */
-uint32_t fff_mixed_search_result_get_total_dirs(const struct FffMixedSearchResult *result);
-
-/**
- * Number of listed entries; `0` if `result` is null.
- *
- * # Safety
- * `result` must be a valid `FffListResult` pointer or null.
- */
-uint32_t fff_list_result_get_count(const struct FffListResult *result);
-
-/**
- * Path of a listed entry, relative to the listed directory; null if `item` is
- * null. Do not free.
- *
- * # Safety
- * `item` must be a valid `FffListItem` pointer or null.
- */
-const char *fff_list_item_get_relative_path(const struct FffListItem *item);
-
-/**
- * Last path segment of a listed entry; null if `item` is null. Do not free.
- *
- * # Safety
- * `item` must be a valid `FffListItem` pointer or null.
- */
-const char *fff_list_item_get_name(const struct FffListItem *item);
-
-/**
- * Depth of a listed entry below the listed directory (`1` for an immediate
- * child); `0` if `item` is null.
- *
- * # Safety
- * `item` must be a valid `FffListItem` pointer or null.
- */
-uint32_t fff_list_item_get_depth(const struct FffListItem *item);
-
-/**
- * Whether a listed entry is a directory (a symlink counts as what it points
- * at); false if `item` is null.
- *
- * # Safety
- * `item` must be a valid `FffListItem` pointer or null.
- */
-bool fff_list_item_get_is_dir(const struct FffListItem *item);
-
-/**
- * Size in bytes of a listed file (`0` for directories); `0` if `item` is null.
- *
- * # Safety
- * `item` must be a valid `FffListItem` pointer or null.
- */
-uint64_t fff_list_item_get_size(const struct FffListItem *item);
-
-/**
- * Modification time of a listed entry in seconds since the Unix epoch; `0` if
- * unknown or `item` is null.
- *
- * # Safety
- * `item` must be a valid `FffListItem` pointer or null.
- */
-uint64_t fff_list_item_get_modified(const struct FffListItem *item);
 
 /**
  * Register the instance-wide watch callback used by all `fff_watch`

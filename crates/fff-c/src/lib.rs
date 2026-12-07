@@ -28,8 +28,8 @@ use fff::{DbHealthChecker, FFFMode, FuzzySearchOptions, PaginationArgs, QueryPar
 use fff::{SharedFilePicker, SharedFrecency};
 use ffi_types::{
     FFF_CREATE_OPTIONS_VERSION, FffCreateOptions, FffDirItem, FffDirSearchResult, FffFileItem,
-    FffGrepMatch, FffGrepResult, FffListItem, FffListResult, FffMixedItem, FffMixedSearchResult,
-    FffResult, FffScanProgress, FffScore, FffSearchResult,
+    FffGrepMatch, FffGrepResult, FffMixedItem, FffMixedSearchResult, FffResult, FffScanProgress,
+    FffScore, FffSearchResult,
 };
 
 /// Opaque handle holding all per-instance state; freed by `fff_destroy`.
@@ -164,22 +164,6 @@ pub unsafe extern "C" fn fff_create_instance2(
     unsafe { fff_create_instance_with(&opts as *const FffCreateOptions) }
 }
 
-/// Split a newline-separated C string into trimmed, non-empty lines.
-///
-/// ## Safety
-/// `ptr` must be NULL or a valid null-terminated UTF-8 string.
-unsafe fn lines_of(ptr: *const c_char) -> Vec<String> {
-    unsafe { optional_cstr(ptr) }
-        .map(|s| {
-            s.lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// Create a file finder from versioned options. `base_path` is required.
 ///
 /// # Safety
@@ -268,15 +252,6 @@ pub unsafe extern "C" fn fff_create_instance_with(opts: *const FffCreateOptions)
         FFFMode::Neovim
     };
 
-    // `read_versioned` leaves the fields that an older caller did not write at
-    // their defaults: ignore files respected, no overlay.
-    let ignore_overlay = fff::ignore::IgnoreOverlay {
-        custom_ignore_filenames: unsafe { lines_of(opts.custom_ignore_filenames) },
-        exclude_globs: unsafe { lines_of(opts.exclude_globs) },
-        unignore_globs: unsafe { lines_of(opts.unignore_globs) },
-        ..Default::default()
-    };
-
     let cache_budget = fff::ContentCacheBudget::from_overrides(
         opts.cache_budget_max_files as usize,
         opts.cache_budget_max_bytes,
@@ -294,11 +269,10 @@ pub unsafe extern "C" fn fff_create_instance_with(opts: *const FffCreateOptions)
             mode,
             cache_budget,
             follow_symlinks: opts.follow_symlinks,
-            respect_ignore_files: opts.respect_ignore_files,
-            ignore_overlay,
             enable_fs_root_scanning: opts.enable_fs_root_scanning,
             enable_home_dir_scanning: opts.enable_home_dir_scanning,
             git_recency: Default::default(),
+            ..Default::default()
         },
         ignore_options,
     ) {
@@ -395,46 +369,6 @@ pub unsafe extern "C" fn fff_search(
     combo_boost_multiplier: i32,
     min_combo_count: u32,
 ) -> *mut FffResult {
-    unsafe {
-        fff_search_in_directory(
-            fff_handle,
-            query,
-            current_file,
-            max_threads,
-            page_index,
-            page_size,
-            combo_boost_multiplier,
-            min_combo_count,
-            std::ptr::null(),
-        )
-    }
-}
-
-/// [`fff_search`] restricted to a literal directory relative to the index base.
-/// A null or empty `directory` searches the whole index. Results keep index-relative paths.
-///
-/// # Safety
-/// Same as [`fff_search`]. A non-null `directory` must point to a null-terminated UTF-8 string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fff_search_in_directory(
-    fff_handle: *mut c_void,
-    query: *const c_char,
-    current_file: *const c_char,
-    max_threads: u32,
-    page_index: u32,
-    page_size: u32,
-    combo_boost_multiplier: i32,
-    min_combo_count: u32,
-    directory: *const c_char,
-) -> *mut FffResult {
-    let scope = if directory.is_null() {
-        ""
-    } else {
-        match unsafe { cstr_to_str(directory) } {
-            Some(scope) => scope,
-            None => return FffResult::err("Directory is invalid UTF-8"),
-        }
-    };
     let inst = match unsafe { instance_ref(fff_handle) } {
         Ok(i) => i,
         Err(e) => return e,
@@ -472,7 +406,7 @@ pub unsafe extern "C" fn fff_search_in_directory(
     let parser = QueryParser::default();
     let parsed = parser.parse(query_str);
 
-    let results = picker.fuzzy_search_in_directory(
+    let results = picker.fuzzy_search(
         &parsed,
         query_tracker_ref,
         FuzzySearchOptions {
@@ -486,7 +420,6 @@ pub unsafe extern "C" fn fff_search_in_directory(
                 limit: page_size,
             },
         },
-        scope,
     );
 
     let search_result = FffSearchResult::from_core(&results, picker);
@@ -511,42 +444,6 @@ pub unsafe extern "C" fn fff_glob(
     page_index: u32,
     page_size: u32,
 ) -> *mut FffResult {
-    unsafe {
-        fff_glob_in_directory(
-            fff_handle,
-            pattern,
-            current_file,
-            max_threads,
-            page_index,
-            page_size,
-            std::ptr::null(),
-        )
-    }
-}
-
-/// [`fff_glob`] restricted to a literal directory relative to the index base.
-/// A null or empty `directory` searches the whole index. Results keep index-relative paths.
-///
-/// # Safety
-/// Same as [`fff_glob`]. A non-null `directory` must point to a null-terminated UTF-8 string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fff_glob_in_directory(
-    fff_handle: *mut c_void,
-    pattern: *const c_char,
-    current_file: *const c_char,
-    max_threads: u32,
-    page_index: u32,
-    page_size: u32,
-    directory: *const c_char,
-) -> *mut FffResult {
-    let scope = if directory.is_null() {
-        ""
-    } else {
-        match unsafe { cstr_to_str(directory) } {
-            Some(scope) => scope,
-            None => return FffResult::err("Directory is invalid UTF-8"),
-        }
-    };
     let inst = match unsafe { instance_ref(fff_handle) } {
         Ok(i) => i,
         Err(e) => return e,
@@ -572,7 +469,7 @@ pub unsafe extern "C" fn fff_glob_in_directory(
         }
     };
 
-    let results = picker.glob_in_directory(
+    let results = picker.glob(
         pattern_str,
         FuzzySearchOptions {
             max_threads: max_threads as usize,
@@ -585,7 +482,6 @@ pub unsafe extern "C" fn fff_glob_in_directory(
                 limit: page_size,
             },
         },
-        scope,
     );
 
     let search_result = FffSearchResult::from_core(&results, picker);
@@ -609,42 +505,6 @@ pub unsafe extern "C" fn fff_search_directories(
     page_index: u32,
     page_size: u32,
 ) -> *mut FffResult {
-    unsafe {
-        fff_search_directories_in_directory(
-            fff_handle,
-            query,
-            current_file,
-            max_threads,
-            page_index,
-            page_size,
-            std::ptr::null(),
-        )
-    }
-}
-
-/// [`fff_search_directories`] restricted to a literal directory relative to the index base.
-/// A null or empty `directory` searches the whole index. Results keep index-relative paths.
-///
-/// # Safety
-/// Same as [`fff_search_directories`]. A non-null `directory` must point to a null-terminated UTF-8 string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fff_search_directories_in_directory(
-    fff_handle: *mut c_void,
-    query: *const c_char,
-    current_file: *const c_char,
-    max_threads: u32,
-    page_index: u32,
-    page_size: u32,
-    directory: *const c_char,
-) -> *mut FffResult {
-    let scope = if directory.is_null() {
-        ""
-    } else {
-        match unsafe { cstr_to_str(directory) } {
-            Some(scope) => scope,
-            None => return FffResult::err("Directory is invalid UTF-8"),
-        }
-    };
     let inst = match unsafe { instance_ref(fff_handle) } {
         Ok(i) => i,
         Err(e) => return e,
@@ -673,7 +533,7 @@ pub unsafe extern "C" fn fff_search_directories_in_directory(
     let parser = QueryParser::new(fff_query_parser::DirSearchConfig);
     let parsed = parser.parse(query_str);
 
-    let results = picker.fuzzy_search_directories_in_directory(
+    let results = picker.fuzzy_search_directories(
         &parsed,
         FuzzySearchOptions {
             max_threads: max_threads as usize,
@@ -686,115 +546,10 @@ pub unsafe extern "C" fn fff_search_directories_in_directory(
                 limit: page_size,
             },
         },
-        scope,
     );
 
     let dir_result = FffDirSearchResult::from_core(&results, picker);
     FffResult::ok_handle(dir_result as *mut c_void)
-}
-
-/// Report whether the index contains a live entry for a literal relative directory.
-/// Returns 1 for present, 0 otherwise.
-///
-/// # Safety
-/// `fff_handle` must be a valid instance pointer. `directory` must point to a
-/// null-terminated UTF-8 string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fff_contains_directory(
-    fff_handle: *mut c_void,
-    directory: *const c_char,
-) -> u32 {
-    let Ok(inst) = (unsafe { instance_ref(fff_handle) }) else {
-        return 0;
-    };
-    let Some(scope) = (unsafe { cstr_to_str(directory) }) else {
-        return 0;
-    };
-    let Ok(picker) = inst.picker.read() else {
-        return 0;
-    };
-    u32::from(
-        picker
-            .as_ref()
-            .is_some_and(|picker| picker.contains_directory(scope)),
-    )
-}
-
-/// List ONE directory, without indexing anything.
-///
-/// This is the answer to "what is in this directory", and unlike
-/// `fff_create_instance` it works everywhere — including a filesystem root or
-/// a home directory, which a picker refuses to index. Ignore files and cache
-/// directories are honored exactly as in a walk.
-///
-/// `max_depth` 0 picks the default (1 = the immediate children).
-///
-/// Returns a `FffResult` whose handle is a `FffListResult`, freed with
-/// `fff_free_list_result`.
-///
-/// ## Safety
-/// * `path` must be a valid null-terminated UTF-8 string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fff_list_directory(
-    path: *const c_char,
-    max_depth: u32,
-    include_hidden: bool,
-    respect_ignore_files: bool,
-    follow_symlinks: bool,
-) -> *mut FffResult {
-    unsafe {
-        fff_list_directory_with(
-            path,
-            max_depth,
-            include_hidden,
-            respect_ignore_files,
-            follow_symlinks,
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    }
-}
-
-/// List one directory with caller ignore rules and no index.
-///
-/// Overlay strings contain newline-separated patterns. Exclusions take precedence.
-/// The depth bound applies to re-included trees too.
-///
-/// ## Safety
-/// `path` must be valid UTF-8. Overlay pointers must be valid UTF-8 or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fff_list_directory_with(
-    path: *const c_char,
-    max_depth: u32,
-    include_hidden: bool,
-    respect_ignore_files: bool,
-    follow_symlinks: bool,
-    custom_ignore_filenames: *const c_char,
-    exclude_globs: *const c_char,
-    unignore_globs: *const c_char,
-) -> *mut FffResult {
-    let Some(path_str) = (unsafe { cstr_to_str(path) }) else {
-        return FffResult::err("Path is null or invalid UTF-8");
-    };
-
-    let options = fff::ListOptions {
-        max_depth: default_u32(max_depth, 1) as usize,
-        include_hidden,
-        respect_ignore_files,
-        follow_symlinks,
-    };
-
-    let overlay = fff::ignore::IgnoreOverlay {
-        custom_ignore_filenames: unsafe { lines_of(custom_ignore_filenames) },
-        exclude_globs: unsafe { lines_of(exclude_globs) },
-        unignore_globs: unsafe { lines_of(unignore_globs) },
-        ..Default::default()
-    };
-    match fff::list::list_directory_with(std::path::Path::new(path_str), &options, &overlay) {
-        Ok(entries) => FffResult::ok_handle(FffListResult::from_entries(&entries) as *mut c_void),
-        Err(error) => FffResult::err(&error.to_string()),
-    }
 }
 
 /// Perform a mixed fuzzy search across both files and directories.
@@ -939,56 +694,6 @@ pub unsafe extern "C" fn fff_live_grep_ex(
     after_context: u32,
     classify_definitions: u8,
 ) -> *mut FffResult {
-    unsafe {
-        fff_live_grep_in_directory(
-            fff_handle,
-            query,
-            mode,
-            max_file_size,
-            max_matches_per_file,
-            smart_case,
-            file_offset,
-            page_limit,
-            time_budget_ms,
-            enforce_time_budget,
-            before_context,
-            after_context,
-            classify_definitions,
-            std::ptr::null(),
-        )
-    }
-}
-
-/// [`fff_live_grep_ex`] restricted to a literal directory relative to the index base.
-/// A null or empty `directory` searches the whole index. Results keep index-relative paths.
-///
-/// # Safety
-/// Same as [`fff_live_grep_ex`]. A non-null `directory` must point to a null-terminated UTF-8 string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fff_live_grep_in_directory(
-    fff_handle: *mut c_void,
-    query: *const c_char,
-    mode: u8,
-    max_file_size: u64,
-    max_matches_per_file: u32,
-    smart_case: bool,
-    file_offset: u32,
-    page_limit: u32,
-    time_budget_ms: u64,
-    enforce_time_budget: bool,
-    before_context: u32,
-    after_context: u32,
-    classify_definitions: u8,
-    directory: *const c_char,
-) -> *mut FffResult {
-    let scope = if directory.is_null() {
-        ""
-    } else {
-        match unsafe { cstr_to_str(directory) } {
-            Some(scope) => scope,
-            None => return FffResult::err("Directory is invalid UTF-8"),
-        }
-    };
     let Some(classify_definitions) = fff::DefinitionMode::from_u8(classify_definitions) else {
         return FffResult::err(
             "classify_definitions must be 0 (off), 1 (classify), 2 (definition_only), or 3 (usage_only)",
@@ -1040,7 +745,7 @@ pub unsafe extern "C" fn fff_live_grep_in_directory(
         abort_signal: None,
     };
 
-    let result = picker.grep_in_directory(&parsed, &options, scope);
+    let result = picker.grep(&parsed, &options);
     let grep_result = FffGrepResult::from_core(&result, picker);
     FffResult::ok_handle(grep_result as *mut c_void)
 }
@@ -1192,72 +897,6 @@ pub unsafe extern "C" fn fff_scan_files(fff_handle: *mut c_void) -> *mut FffResu
     }
 }
 
-/// Rescan the file index and BLOCK until the fresh index is queryable.
-///
-/// Read-your-writes: after this returns `1`, a `fff_live_grep` sees files and
-/// content written before the call. `fff_scan_files` + `fff_wait_for_scan`
-/// does NOT give that guarantee (the trigger is dropped while a previous
-/// post-scan is active, and the wait ends before content indexing does).
-///
-/// Returns an int result: `1` when the rescan completed, `0` on timeout.
-///
-/// ## Safety
-/// `fff_handle` must be a valid instance pointer from `fff_create_instance`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fff_rescan_blocking(
-    fff_handle: *mut c_void,
-    timeout_ms: u64,
-) -> *mut FffResult {
-    let inst = match unsafe { instance_ref(fff_handle) } {
-        Ok(i) => i,
-        Err(e) => return e,
-    };
-
-    let completed = inst
-        .picker
-        .rescan_blocking(&inst.frecency, Duration::from_millis(timeout_ms));
-    FffResult::ok_int(completed as i64)
-}
-
-/// Apply changes at the given paths now and BLOCK until queries see them.
-///
-/// Read-your-writes after the caller's own writes, without a rescan: it costs a
-/// stat and a read for each path and does not wait for the content index. A
-/// deleted path leaves the index; a new directory is indexed; an ignore file
-/// change starts a full rescan and the call waits for its walk.
-///
-/// `paths` is a `\n`-separated list of absolute paths; lines are not trimmed.
-/// Returns an int result: `1` when the changes are visible, `0` on timeout.
-///
-/// ## Safety
-/// `fff_handle` must be a valid instance pointer from `fff_create_instance`.
-/// `paths` must be NULL or a valid null-terminated UTF-8 string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fff_refresh_paths(
-    fff_handle: *mut c_void,
-    paths: *const c_char,
-    timeout_ms: u64,
-) -> *mut FffResult {
-    let inst = match unsafe { instance_ref(fff_handle) } {
-        Ok(i) => i,
-        Err(e) => return e,
-    };
-
-    let paths: Vec<PathBuf> = unsafe { optional_cstr(paths) }
-        .map(|s| {
-            s.split('\n')
-                .filter(|line| !line.is_empty())
-                .map(PathBuf::from)
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let completed =
-        inst.picker
-            .refresh_paths(&inst.frecency, &paths, Duration::from_millis(timeout_ms));
-    FffResult::ok_int(completed as i64)
-}
-
 /// Check if a scan is currently in progress.
 ///
 /// ## Safety
@@ -1399,41 +1038,20 @@ pub unsafe extern "C" fn fff_restart_index(
         Err(e) => return FffResult::err(&format!("Failed to acquire file picker lock: {}", e)),
     };
 
-    let (
-        warmup_caches,
-        content_indexing,
-        watch,
-        mode,
-        fs_root,
-        home_dir,
-        follow_symlinks,
-        respect_ignore_files,
-        ignore_overlay,
-    ) = if let Some(ref picker) = *guard {
-        (
-            picker.has_mmap_cache(),
-            picker.has_content_indexing(),
-            picker.has_watcher(),
-            picker.mode(),
-            picker.fs_root_scanning_enabled(),
-            picker.home_dir_scanning_enabled(),
-            picker.follows_symlinks(),
-            picker.respects_ignore_files(),
-            picker.ignore_overlay().source().clone(),
-        )
-    } else {
-        (
-            false,
-            true,
-            true,
-            FFFMode::default(),
-            false,
-            false,
-            false,
-            true,
-            fff::ignore::IgnoreOverlay::default(),
-        )
-    };
+    let (warmup_caches, content_indexing, watch, mode, fs_root, home_dir, follow_symlinks) =
+        if let Some(ref picker) = *guard {
+            (
+                picker.has_mmap_cache(),
+                picker.has_content_indexing(),
+                picker.has_watcher(),
+                picker.mode(),
+                picker.fs_root_scanning_enabled(),
+                picker.home_dir_scanning_enabled(),
+                picker.follows_symlinks(),
+            )
+        } else {
+            (false, true, true, FFFMode::default(), false, false, false)
+        };
     let git_recency = guard
         .as_ref()
         .map(|p| p.git_recency_config())
@@ -1456,11 +1074,10 @@ pub unsafe extern "C" fn fff_restart_index(
             mode,
             cache_budget: None,
             follow_symlinks,
-            respect_ignore_files,
-            ignore_overlay,
             enable_fs_root_scanning: fs_root,
             enable_home_dir_scanning: home_dir,
             git_recency,
+            ..Default::default()
         },
         ignore_options,
     ) {
@@ -2024,53 +1641,6 @@ pub unsafe extern "C" fn fff_dir_search_result_get_score(
         return std::ptr::null();
     }
     unsafe { result.scores.add(index as usize) }
-}
-
-// ---------------------------------------------------------------------------
-// Directory listing: free and accessor functions
-// ---------------------------------------------------------------------------
-
-/// Free a directory listing returned by `fff_list_directory`.
-///
-/// ## Safety
-/// `result` must be a valid pointer previously returned via `FffResult.handle`
-/// from `fff_list_directory`, or null (no-op).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fff_free_list_result(result: *mut FffListResult) {
-    if result.is_null() {
-        return;
-    }
-
-    unsafe {
-        let result = Box::from_raw(result);
-        let count = result.count as usize;
-
-        if !result.items.is_null() {
-            let mut items = Vec::from_raw_parts(result.items, count, count);
-            for item in &mut items {
-                item.free_strings();
-            }
-        }
-    }
-}
-
-/// Get a pointer to the `index`-th `FffListItem` in a directory listing.
-///
-/// ## Safety
-/// `result` must be a valid `FffListResult` pointer from `fff_list_directory`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fff_list_result_get_item(
-    result: *const FffListResult,
-    index: u32,
-) -> *const FffListItem {
-    if result.is_null() {
-        return std::ptr::null();
-    }
-    let result = unsafe { &*result };
-    if index >= result.count || result.items.is_null() {
-        return std::ptr::null();
-    }
-    unsafe { result.items.add(index as usize) }
 }
 
 // ---------------------------------------------------------------------------
