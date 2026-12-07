@@ -29,7 +29,7 @@ pub(crate) fn walk_collect_files(
     let mut walk_builder = WalkBuilder::new(base_path);
     walk_builder
         // this is a very important guard for the user opening ~/ or other root non-git dir
-        .hidden(backend.is_none())
+        .hidden(backend.is_none() && !overlay.source().include_hidden)
         .git_ignore(respect_ignore_files)
         .git_exclude(respect_ignore_files)
         .git_global(respect_ignore_files)
@@ -37,12 +37,11 @@ pub(crate) fn walk_collect_files(
         .follow_links(follow_symlinks)
         .threads(threads);
 
-    // Extra ignore-file names (`.rgignore`): the `ignore` crate registers
-    // `.ignore`/`.gitignore` only, so anything else is opt-in per walk.
+    // Extra ignore-file names (`.rgignore`) and the global excludes source:
+    // the `ignore` crate registers `.ignore`/`.gitignore` only, so anything
+    // else is opt-in per walk.
     if respect_ignore_files {
-        for name in overlay.custom_ignore_filenames() {
-            walk_builder.add_custom_ignore_filename(name);
-        }
+        overlay.source().configure(&mut walk_builder, base_path);
     }
 
     if backend.is_none()

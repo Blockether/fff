@@ -621,6 +621,117 @@ mod tests {
         assert!(!names.iter().any(|n| n.contains("skipped")));
     }
 
+    // A root without a Git backend skips dot-entries unless the overlay
+    // includes them. The watcher rules make the same decision.
+    #[cfg(feature = "ripgrep")]
+    #[test]
+    fn includes_hidden_entries_without_a_git_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::create_dir(root.join(".github")).unwrap();
+        fs::write(root.join(".github/ci.yml"), "x").unwrap();
+        fs::write(root.join(".env.example"), "x").unwrap();
+        fs::write(root.join("main.rs"), "x").unwrap();
+        let walk = |include_hidden| {
+            let overlay = IgnoreOverlay {
+                include_hidden,
+                ..Default::default()
+            }
+            .compile(root);
+            let out = walk_collect_files(
+                root,
+                None,
+                false,
+                true,
+                &overlay,
+                1,
+                &Arc::new(AtomicUsize::new(0)),
+                &Default::default(),
+                None,
+            )
+            .unwrap();
+            let mut names: Vec<String> = out.pairs.into_iter().map(|(_, rel)| rel).collect();
+            names.sort();
+            let mut rules = out
+                .ignore_rules
+                .expect("a root without a backend keeps rules");
+            let watched = !rules.is_ignored(std::path::Path::new(".github/new.yml"), false);
+            (names, watched)
+        };
+        assert_eq!(walk(false), (vec!["main.rs".to_string()], false));
+        assert_eq!(
+            walk(true),
+            (
+                vec![
+                    ".env.example".to_string(),
+                    ".github/ci.yml".to_string(),
+                    "main.rs".to_string()
+                ],
+                true
+            )
+        );
+    }
+
+    // A caller can give the global excludes file or turn it off. The rules
+    // are anchored at the walk root, under every ignore file of the tree.
+    #[cfg(feature = "ripgrep")]
+    #[test]
+    fn reads_the_global_excludes_file_that_the_caller_gives() {
+        use crate::ignore::GlobalExcludes;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join(".gitignore"), "!keep.bak\n").unwrap();
+        fs::write(root.join("notes.bak"), "x").unwrap();
+        fs::write(root.join("keep.bak"), "x").unwrap();
+        fs::write(root.join("src/old.bak"), "x").unwrap();
+        fs::write(root.join("src/main.rs"), "x").unwrap();
+        let global = dir.path().join("global-ignore");
+        fs::write(&global, "*.bak\n").unwrap();
+        let walk = |global_excludes| {
+            let overlay = IgnoreOverlay {
+                global_excludes,
+                ..Default::default()
+            }
+            .compile(&root);
+            let out = walk_collect_files(
+                &root,
+                None,
+                false,
+                true,
+                &overlay,
+                1,
+                &Arc::new(AtomicUsize::new(0)),
+                &Default::default(),
+                None,
+            )
+            .unwrap();
+            let mut names: Vec<String> = out.pairs.into_iter().map(|(_, rel)| rel).collect();
+            names.sort();
+            let mut rules = out
+                .ignore_rules
+                .expect("a root without a backend keeps rules");
+            let watched = !rules.is_ignored(std::path::Path::new("src/new.bak"), false);
+            (names, watched)
+        };
+        assert_eq!(
+            walk(GlobalExcludes::File(global.clone())),
+            (
+                vec!["keep.bak".to_string(), "src/main.rs".to_string()],
+                false
+            )
+        );
+        let (names, watched) = walk(GlobalExcludes::Off);
+        assert_eq!(
+            names,
+            ["keep.bak", "notes.bak", "src/main.rs", "src/old.bak"]
+        );
+        assert!(watched);
+    }
+
     // `exclude_globs` drop files the ignore files kept; `unignore_globs`
     // resurrect a subtree a .gitignore dropped (walker never descends it).
     #[cfg(feature = "ripgrep")]
@@ -803,6 +914,7 @@ mod tests {
                 "other/**".into(),
                 "**/keep.txt".into(),
             ],
+            ..Default::default()
         }
         .compile(root);
         let counter = Arc::new(AtomicUsize::new(0));

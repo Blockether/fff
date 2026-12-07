@@ -274,6 +274,7 @@ pub unsafe extern "C" fn fff_create_instance_with(opts: *const FffCreateOptions)
         custom_ignore_filenames: unsafe { lines_of(opts.custom_ignore_filenames) },
         exclude_globs: unsafe { lines_of(opts.exclude_globs) },
         unignore_globs: unsafe { lines_of(opts.unignore_globs) },
+        ..Default::default()
     };
 
     let cache_budget = fff::ContentCacheBudget::from_overrides(
@@ -788,6 +789,7 @@ pub unsafe extern "C" fn fff_list_directory_with(
         custom_ignore_filenames: unsafe { lines_of(custom_ignore_filenames) },
         exclude_globs: unsafe { lines_of(exclude_globs) },
         unignore_globs: unsafe { lines_of(unignore_globs) },
+        ..Default::default()
     };
     match fff::list::list_directory_with(std::path::Path::new(path_str), &options, &overlay) {
         Ok(entries) => FffResult::ok_handle(FffListResult::from_entries(&entries) as *mut c_void),

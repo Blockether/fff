@@ -105,9 +105,7 @@ fn collect_listing(
         .ignore(respect)
         .follow_links(options.follow_symlinks);
     if respect {
-        for name in &overlay.source().custom_ignore_filenames {
-            builder.add_custom_ignore_filename(name);
-        }
+        overlay.source().configure(&mut builder, path);
     }
     let collected = parking_lot::Mutex::new(Vec::<ListEntry>::new());
     builder.build_parallel().run(|| {
@@ -211,6 +209,7 @@ mod tests {
             custom_ignore_filenames: vec![".rgignore".into()],
             exclude_globs: vec!["secret.txt".into()],
             unignore_globs: vec!["vendor/keep/**".into()],
+            ..Default::default()
         };
         let options = ListOptions {
             max_depth: 3,
@@ -256,6 +255,7 @@ mod tests {
             custom_ignore_filenames: vec![".rgignore".into()],
             exclude_globs: vec!["secret.txt".into()],
             unignore_globs: vec!["vendor/**".into()],
+            ..Default::default()
         };
         let options = ListOptions {
             max_depth: 5,
@@ -420,5 +420,35 @@ mod tests {
             list_directory(&dir.path().join("nope"), &ListOptions::default()),
             Err(crate::Error::InvalidPath(_))
         ));
+    }
+
+    #[test]
+    fn lists_with_the_global_excludes_file_that_the_caller_gives() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join("notes.bak"), "x").unwrap();
+        fs::write(root.join("main.rs"), "x").unwrap();
+        let global = dir.path().join("global-ignore");
+        fs::write(&global, "*.bak\n").unwrap();
+        let list = |global_excludes| {
+            let overlay = crate::ignore::IgnoreOverlay {
+                global_excludes,
+                ..Default::default()
+            };
+            let entries = list_directory_with(&root, &ListOptions::default(), &overlay).unwrap();
+            entries
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list(crate::ignore::GlobalExcludes::File(global.clone())),
+            ["main.rs"]
+        );
+        assert_eq!(
+            list(crate::ignore::GlobalExcludes::Off),
+            ["main.rs", "notes.bak"]
+        );
     }
 }

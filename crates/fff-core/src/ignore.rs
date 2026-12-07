@@ -142,6 +142,18 @@ pub(crate) fn is_non_code_directory(path: &Path) -> bool {
 /// Both glob lists speak `.gitignore` pattern syntax (NOT ripgrep `-g`
 /// override syntax, whose whitelist semantics are inverted and would drop
 /// every non-matching file). Empty lists = no overlay, zero cost.
+/// The source of the global Git excludes rules for a walk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum GlobalExcludes {
+    /// Read `core.excludesFile` from the Git configuration.
+    #[default]
+    Git,
+    /// Read this file in place of the Git configuration.
+    File(std::path::PathBuf),
+    /// Read no global excludes file.
+    Off,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IgnoreOverlay {
     /// Extra ignore-file names honored in every directory, e.g. `.rgignore`.
@@ -154,6 +166,12 @@ pub struct IgnoreOverlay {
     /// collected by a second, ignore-free pass over each pattern's static
     /// prefix.
     pub unignore_globs: Vec<String>,
+    /// Index dot-entries in a root that has no Git backend. Such a root
+    /// skips them by default. A Git root always indexes them.
+    pub include_hidden: bool,
+    /// The global excludes rules. The ripgrep walker anchors them at the
+    /// walk root. The zlob walker always reads the Git configuration.
+    pub global_excludes: GlobalExcludes,
 }
 
 impl IgnoreOverlay {
@@ -162,6 +180,25 @@ impl IgnoreOverlay {
         self.custom_ignore_filenames.is_empty()
             && self.exclude_globs.is_empty()
             && self.unignore_globs.is_empty()
+            && !self.include_hidden
+            && self.global_excludes == GlobalExcludes::Git
+    }
+
+    /// Apply the global excludes rules and the custom ignore-file names to
+    /// a walk that respects ignore files.
+    #[cfg(feature = "ripgrep")]
+    pub(crate) fn configure(&self, builder: &mut ::ignore::WalkBuilder, root: &Path) {
+        builder.current_dir(root);
+        builder.git_global(self.global_excludes == GlobalExcludes::Git);
+        if let GlobalExcludes::File(path) = &self.global_excludes
+            && path.is_file()
+            && let Some(error) = builder.add_ignore(path)
+        {
+            tracing::warn!("global excludes file {}: {error}", path.display());
+        }
+        for name in &self.custom_ignore_filenames {
+            builder.add_custom_ignore_filename(name);
+        }
     }
 
     /// Compile the glob lists once, against `base_path`.
@@ -259,10 +296,6 @@ impl CompiledIgnoreOverlay {
         self.overlay.is_empty()
     }
 
-    pub(crate) fn custom_ignore_filenames(&self) -> &[String] {
-        &self.overlay.custom_ignore_filenames
-    }
-
     /// Roots (absolute, deduped by the caller) that a second ignore-free pass
     /// must walk to surface the re-included files.
     pub(crate) fn unignore_roots(&self) -> &[std::path::PathBuf] {
@@ -347,6 +380,7 @@ mod overlay_tests {
             custom_ignore_filenames: vec![".rgignore".into()],
             exclude_globs: vec!["secrets/**".into()],
             unignore_globs: vec!["target/keep/**".into()],
+            ..Default::default()
         };
         let compiled = overlay.compile(Path::new("/repo"));
         assert!(!compiled.is_empty());
@@ -356,7 +390,7 @@ mod overlay_tests {
         assert!(!compiled.is_unignored(Path::new("target/other/a.txt"), false));
         assert_eq!(compiled.unignore_roots(), [Path::new("/repo/target/keep")]);
         assert_eq!(
-            compiled.custom_ignore_filenames(),
+            compiled.source().custom_ignore_filenames,
             [".rgignore".to_string()]
         );
     }
