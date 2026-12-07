@@ -2,12 +2,13 @@ name: Rust CI
 
 on:
   push:
-    branches: [main]
+    # blockether/main is the Blockether fork branch that Vis pins.
+    branches: [main, blockether/main]
     paths-ignore:
       - '**.md'
       - 'doc/**'
   pull_request:
-    branches: [main]
+    branches: [main, blockether/main]
     paths-ignore:
       - '**.md'
       - 'doc/**'
@@ -25,7 +26,7 @@ env:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/blockether/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   test:
@@ -89,6 +90,12 @@ jobs:
         env:
           RUSTC_WRAPPER: sccache
         run: cargo test -p fff-search --test new_directory_watcher_test -- non_git_watcher_skips_hidden_paths --exact
+
+      # Vis builds fff-search with the ripgrep walker and no Git backend.
+      - name: Test the Vis build (ripgrep walker, no Git backend)
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo test --locked -p fff-search --no-default-features --features ripgrep --lib -- walk:: list:: ignore::
 
   stress-test:
     name: Fuzz Tests
