@@ -1079,7 +1079,9 @@ impl FilePicker {
             return Err(Error::FilesystemRoot(path));
         }
         // Path equality compares components, so "~/" (as git root discovery returns it) matches too.
-        if !options.enable_home_dir_scanning && dirs::home_dir().is_some_and(|home| path == home) {
+        if !options.enable_home_dir_scanning
+            && std::env::home_dir().is_some_and(|home| path == home)
+        {
             error!("Refusing to index home directory: {}", path.display());
             return Err(Error::FilesystemRoot(path));
         }
@@ -2933,7 +2935,9 @@ mod tests {
 
     #[test]
     fn refuses_home_dir_with_trailing_separator() {
-        let Some(home) = dirs::home_dir() else { return };
+        let Some(home) = std::env::home_dir() else {
+            return;
+        };
         for base in [home.clone(), home.join("")] {
             let result = FilePicker::new(FilePickerOptions {
                 base_path: base.to_string_lossy().into_owned(),

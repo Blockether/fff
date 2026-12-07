@@ -68,7 +68,7 @@ pub fn expand_tilde(path: &str) -> PathBuf {
 #[cfg(not(windows))]
 pub fn expand_tilde(path: &str) -> PathBuf {
     if let Some(stripped) = path.strip_prefix("~/")
-        && let Some(home_dir) = dirs::home_dir()
+        && let Some(home_dir) = std::env::home_dir()
     {
         return home_dir.join(stripped);
     }

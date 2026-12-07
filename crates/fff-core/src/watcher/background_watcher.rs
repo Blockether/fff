@@ -75,7 +75,7 @@ impl BackgroundWatcher {
         // partition or sub file systems. By default - fail, unless user permits
         let is_fs_root = base_path.parent().is_none();
         // use rust's path api for maximum reliability of the comparison
-        let is_home_dir = Some(&base_path) == dirs::home_dir().as_ref();
+        let is_home_dir = Some(&base_path) == std::env::home_dir().as_ref();
 
         if (is_fs_root && !options.enable_fs_root_scanning)
             || (is_home_dir && !options.enable_home_dir_scanning)

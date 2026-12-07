@@ -72,7 +72,6 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 fff-query-parser = { workspace = true }
 blake3 = { workspace = true }
-dirs = { workspace = true }
 libc = "0.2"
 git2 = { workspace = true, optional = true }
 gitoxide = { package = "gix", version = "0.81", default-features = false, optional = true, features = ["status", "parallel", "sha1", "revision"] }

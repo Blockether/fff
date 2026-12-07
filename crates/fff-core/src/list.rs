@@ -398,7 +398,7 @@ mod tests {
         let root = list_directory(Path::new("/"), &ListOptions::default()).unwrap();
         assert!(!root.is_empty(), "expected entries in the filesystem root");
 
-        let home = dirs::home_dir().unwrap();
+        let home = std::env::home_dir().unwrap();
         let entries = list_directory(&home, &ListOptions::default()).unwrap();
         assert!(
             !entries.is_empty(),
