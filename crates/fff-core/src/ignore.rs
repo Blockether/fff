@@ -203,7 +203,6 @@ impl IgnoreOverlay {
 
     /// Apply the global excludes rules and the custom ignore-file names to
     /// a walk that respects ignore files.
-    #[cfg(feature = "ripgrep")]
     pub(crate) fn configure(&self, builder: &mut ::ignore::WalkBuilder, root: &Path) {
         builder.current_dir(root);
         builder.require_git(!self.ignore_outside_git);
