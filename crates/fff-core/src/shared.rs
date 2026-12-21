@@ -9,7 +9,7 @@ use crate::file_picker::FilePicker;
 use crate::frecency::FrecencyTracker;
 use crate::query_tracker::QueryTracker;
 use crate::rescan_stats::{RescanCounters, RescanReason, RescanStats};
-use crate::rescan_throttle::RescanThrottle;
+use crate::rescan_throttle::{RescanRetry, RescanThrottle};
 use crate::scan::ScanJob;
 use crate::scm::ScmStatusWorker;
 use crate::watch::{
@@ -264,6 +264,10 @@ impl SharedFilePicker {
         Ok(true)
     }
 
+    pub(crate) fn needs_recovery(&self, retry: RescanRetry) -> bool {
+        self.0.rescan_throttle.is_current(retry)
+    }
+
     fn check_rescan_throttle(&self, reason: RescanReason) -> bool {
         let (live_files, has_git) = self
             .read()
@@ -275,8 +279,25 @@ impl SharedFilePicker {
             })
             .unwrap_or((0, false));
 
-        if self.0.rescan_throttle.admit(live_files, has_git) {
+        let Err(retry) = self.0.rescan_throttle.admit(live_files, has_git) else {
             return true;
+        };
+        // The last overflow may be followed by silence. No future event
+        // is guaranteed to repair paths omitted by the kernel.
+        if reason == RescanReason::KernelEventLoss
+            && let Ok(guard) = self.read()
+            && let Some(picker) = guard.as_ref()
+        {
+            if let Some(watcher) = &picker.background_watcher {
+                watcher.request_recovery(retry);
+            } else if picker.has_watcher() {
+                // Events can arrive before the first scan installs the watcher.
+                // That scan drains this flag just after installation.
+                picker
+                    .signals
+                    .rescan_pending
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
         }
 
         self.0.rescans.record_throttled(reason);

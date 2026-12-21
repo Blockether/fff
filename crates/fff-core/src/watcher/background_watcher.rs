@@ -3,6 +3,7 @@ use crate::error::Error;
 use crate::file_picker::{FFFMode, FilePickerIgnoreOptions};
 use crate::parallelism::indexing_pool;
 use crate::rescan_stats::RescanReason;
+use crate::rescan_throttle::RescanRetry;
 use crate::scm::ScmStatusWorker;
 use crate::scm::{ScmRepository, ScmWorkspace};
 use crate::shared::{SharedFilePicker, SharedFrecency};
@@ -47,6 +48,38 @@ enum WatchTask {
     /// This is requires a separate walk of the new directory copies or created within a scan
     /// window because it might contain subdirectories we have to walk, prune, and add to index
     IndexNewDir(PathBuf),
+    Recover(RescanRetry),
+}
+
+// Sleep indefinitely when healthy. Check the deadline before taking more
+// work so a stream of directory subscriptions cannot starve recovery.
+fn next_task(
+    rx: &mpsc::Receiver<WatchTask>,
+    recovery: &mut Option<RescanRetry>,
+) -> Option<WatchTask> {
+    loop {
+        let task = if let Some(retry) = *recovery {
+            let wait = retry
+                .at
+                .saturating_duration_since(std::time::Instant::now());
+            if wait.is_zero() {
+                return recovery.take().map(WatchTask::Recover);
+            }
+            match rx.recv_timeout(wait) {
+                Ok(task) => task,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            }
+        } else {
+            rx.recv().ok()?
+        };
+        let WatchTask::Recover(retry) = task else {
+            return Some(task);
+        };
+        if recovery.is_none_or(|current| retry.last > current.last) {
+            *recovery = Some(retry);
+        }
+    }
 }
 
 const DEBOUNCE_TIMEOUT: Duration = Duration::from_millis(50);
@@ -133,13 +166,25 @@ impl BackgroundWatcher {
             .name("fff-watcher-own".into())
             .spawn(move || {
                 let _g = owner_span.enter();
-                while let Ok(task) = watch_rx.recv() {
+                let mut recovery = None;
+                while let Some(task) = next_task(&watch_rx, &mut recovery) {
                     // if the picker is dropped we do need to exit the loop
                     let Some(strong_picker) = owner_weak_picker.upgrade() else {
                         break;
                     };
 
                     let (dir, is_new_dir) = match task {
+                        WatchTask::Recover(retry) => {
+                            if strong_picker.needs_recovery(retry) {
+                                request_rescan(
+                                    &strong_picker,
+                                    &owner_frecency,
+                                    &owner_base_path,
+                                    RescanReason::KernelEventLoss,
+                                );
+                            }
+                            continue;
+                        }
                         WatchTask::Subscribe(dir) => (dir, false),
                         WatchTask::IndexNewDir(dir) => (dir, true),
                     };
@@ -363,6 +408,12 @@ impl BackgroundWatcher {
         info!("Background file watcher stop signaled");
     }
 
+    pub(crate) fn request_recovery(&self, retry: RescanRetry) {
+        if let Some(tx) = &self.watch_tx {
+            let _ = tx.send(WatchTask::Recover(retry));
+        }
+    }
+
     pub(crate) fn request_watch_dir(&self, dir: PathBuf) -> bool {
         match self.watch_tx.as_ref() {
             Some(tx) => tx.send(WatchTask::Subscribe(dir)).is_ok(),
@@ -374,6 +425,26 @@ impl BackgroundWatcher {
 impl Drop for BackgroundWatcher {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+fn request_rescan(
+    shared_picker: &SharedFilePicker,
+    shared_frecency: &SharedFrecency,
+    base_path: &Path,
+    reason: RescanReason,
+) -> bool {
+    match shared_picker.trigger_full_rescan_with_reason(shared_frecency, reason) {
+        Ok(true) => {
+            warn!(%reason, "Triggering full rescan");
+            shared_picker.watch_registry().dispatch_rescan(base_path);
+            true
+        }
+        Ok(false) => false,
+        Err(e) => {
+            error!(%reason, "Failed to trigger full rescan: {:?}", e);
+            false
+        }
     }
 }
 
@@ -423,20 +494,8 @@ pub(crate) fn handle_debounced_events(
     let watch_registry = shared_picker.watch_registry();
     let need_events_propagation = watch_registry.is_active();
 
-    let try_trigger_full_rescan = |reason: RescanReason| -> bool {
-        match shared_picker.trigger_full_rescan_with_reason(shared_frecency, reason) {
-            Ok(true) => {
-                warn!(%reason, "Triggering full rescan");
-                watch_registry.dispatch_rescan(base_path);
-                true
-            }
-            Ok(false) => false,
-            Err(e) => {
-                error!(%reason, "Failed to trigger full rescan: {:?}", e);
-                false
-            }
-        }
-    };
+    let try_trigger_full_rescan =
+        |reason| request_rescan(shared_picker, shared_frecency, base_path, reason);
 
     for debounced_event in &events {
         // It is very important to not react to the access errors because we inevitably
@@ -455,7 +514,9 @@ pub(crate) fn handle_debounced_events(
         // When macOS FSEvents (or other backends) overflow their event buffer, the kernel
         // drops individual events and emits a rescan flag telling us to re-scan the subtree
         if debounced_event.event.need_rescan() {
-            let small_and_known = debounced_event.event.paths.len() < 16 // this should be usually one event
+            // An inotify queue overflow has no paths at all.
+            let small_and_known = !debounced_event.event.paths.is_empty()
+                && debounced_event.event.paths.len() < 16
                 && debounced_event
                     .paths
                     .iter()
@@ -1410,6 +1471,35 @@ mod tests {
     use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn recovery_coalesces_until_due_and_stops_on_disconnect() {
+        let (tx, rx) = mpsc::channel();
+        let mut recovery = None;
+        let future = RescanRetry {
+            at: Instant::now() + Duration::from_secs(60),
+            last: 1,
+        };
+        let due = RescanRetry {
+            at: Instant::now(),
+            last: 2,
+        };
+        for retry in [future, future, due] {
+            tx.send(WatchTask::Recover(retry)).unwrap();
+        }
+        tx.send(WatchTask::Subscribe(PathBuf::new())).unwrap();
+        assert!(
+            matches!(next_task(&rx, &mut recovery), Some(WatchTask::Recover(r)) if r.last == 2)
+        );
+        assert!(recovery.is_none());
+        assert!(matches!(
+            next_task(&rx, &mut recovery),
+            Some(WatchTask::Subscribe(_))
+        ));
+        tx.send(WatchTask::Recover(future)).unwrap();
+        drop(tx);
+        assert!(next_task(&rx, &mut recovery).is_none());
+    }
 
     #[test]
     fn overflow_admission_is_bounded_without_rejecting_existing_files() {

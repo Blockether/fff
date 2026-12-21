@@ -979,3 +979,103 @@ fn modify(path: PathBuf) -> DebouncedEvent {
 fn remove_file(path: PathBuf) -> DebouncedEvent {
     event(EventKind::Remove(RemoveKind::File), path)
 }
+
+#[test]
+fn kernel_overflow_without_paths_requests_a_scan() {
+    let f = Fixture::new();
+    f.write("main.rs", "fn main() {}");
+    f.index();
+    let loss = DebouncedEvent::new(
+        Event::new(EventKind::Other).set_flag(Flag::Rescan),
+        Instant::now(),
+    );
+    assert_eq!(f.feed([loss]).count(RescanReason::KernelEventLoss), 1);
+}
+
+#[test]
+#[ignore = "waits for the real 30 second rescan cooldown"]
+fn a_quiet_tree_recovers_after_the_last_loss() {
+    let f = Fixture::new();
+    f.write("main.rs", "fn main() {}");
+    f.index();
+    // Observe an empty directory so only the injected events reach the watcher.
+    let other = tempfile::tempdir().unwrap();
+    let worker = Arc::clone(&f.picker.read().unwrap().as_ref().unwrap().scm_status_worker);
+    let watcher = super::BackgroundWatcher::new(
+        other.path().to_path_buf(),
+        None,
+        f.picker.clone(),
+        f.frecency.clone(),
+        WatcherOptions::default(),
+        worker,
+        tracing::Span::none(),
+    )
+    .unwrap();
+    f.picker
+        .write()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .background_watcher = Some(watcher);
+    let loss = || {
+        DebouncedEvent::new(
+            Event::new(EventKind::Other)
+                .add_path(f.base.clone())
+                .set_flag(Flag::Rescan),
+            Instant::now(),
+        )
+    };
+    assert_eq!(f.feed([loss()]).count(RescanReason::KernelEventLoss), 1);
+    assert!(f.picker.wait_for_indexing_complete(Duration::from_secs(10)));
+    f.write("late.rs", "fn late() {}");
+    for i in 0..50 {
+        let event = if i % 2 == 0 {
+            DebouncedEvent::new(
+                Event::new(EventKind::Other).set_flag(Flag::Rescan),
+                Instant::now(),
+            )
+        } else {
+            loss()
+        };
+        let (stats, dirs) = f.feed_with_new_dirs([event]);
+        assert_eq!(stats.count_throttled(RescanReason::KernelEventLoss), 1);
+        assert!(dirs.is_empty());
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(38) && !f.is_indexed("late.rs") {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(f.is_indexed("late.rs"));
+    assert_eq!(f.all_rescans().count(RescanReason::KernelEventLoss), 2);
+}
+
+#[test]
+fn kernel_loss_during_watcher_installation_queues_a_follow_up() {
+    let f = Fixture::new();
+    let picker = FilePicker::new(FilePickerOptions {
+        base_path: f.base.to_string_lossy().into_owned(),
+        watch: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let signals = picker.scan_signals();
+    *f.picker.write().unwrap() = Some(picker);
+    let loss = || {
+        DebouncedEvent::new(
+            Event::new(EventKind::Other).set_flag(Flag::Rescan),
+            Instant::now(),
+        )
+    };
+    assert_eq!(f.feed([loss()]).count(RescanReason::KernelEventLoss), 1);
+    assert!(f.picker.wait_for_indexing_complete(Duration::from_secs(10)));
+    assert_eq!(
+        f.feed([loss()])
+            .count_throttled(RescanReason::KernelEventLoss),
+        1
+    );
+    assert!(
+        signals
+            .rescan_pending
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+}
