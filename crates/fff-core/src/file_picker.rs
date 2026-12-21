@@ -253,6 +253,33 @@ impl FileSync {
         )
     }
 
+    // A vanished path may be a temporary file. Only scan the full index if
+    // this prefix can match a directory or a file below it. The sorted base
+    // table includes every file parent, even for paths reached through links.
+    fn has_subtree(&self, prefix: &str) -> bool {
+        let arena = self.arena_base_ptr();
+        let mut buf = [0; PATH_BUF_SIZE];
+        let dirs = &self.dirs[..self.base_dirs_count];
+        let start = dirs.partition_point(|dir| dir.read_relative_path(arena, &mut buf) < prefix);
+        if dirs
+            .get(start)
+            .is_some_and(|dir| dir.read_relative_path(arena, &mut buf).starts_with(prefix))
+        {
+            return true;
+        }
+
+        // Watcher additions are unsorted. A file can outlive the capacity
+        // of the directory table, so check the bounded file overflow too.
+        let overflow = self.arena_overflow_ptr();
+        self.dirs[self.base_dirs_count..].iter().any(|dir| {
+            dir.read_relative_path(overflow, &mut buf)
+                .starts_with(prefix)
+        }) || self
+            .overflow_files()
+            .iter()
+            .any(|file| file.relative_path_starts_with(overflow, prefix))
+    }
+
     fn find_base_dir_index(&self, dir: &str) -> Option<usize> {
         let arena = self.arena_base_ptr();
         let mut buf = [0; PATH_BUF_SIZE];
@@ -2096,25 +2123,24 @@ impl FilePicker {
 
         file.update_metadata(modified_time, Some(size));
 
-        // Re-classify binary status from current content (chunked, fixed
-        // buffer). Already-binary files are left alone.
-        if !file.is_binary() {
+        // A base file needs fresh bytes for the overlay. Reuse that read
+        // for the binary check, with the same prefix limit as the scanner.
+        let indexed = overlay.filter(|overlay| {
+            matches!(slot, FileSlot::Base(_)) && pos < overlay.read().base_file_count()
+        });
+        if let Some(overlay) = indexed
+            && let Ok(content) = std::fs::read(path)
+        {
+            let end = content
+                .len()
+                .min(crate::constants::MAX_FFFILE_SIZE as usize);
+            if !file.is_binary() && crate::types::detect_binary_content(&content[..end]) {
+                file.set_binary(true);
+            }
+            overlay.write().modify_file(pos, &content);
+        } else if !file.is_binary() {
             let mut chunk = [0u8; crate::types::BINARY_CLASSIFICATION_CHUNK_SIZE];
             file.detect_binary_per_byte(path, &mut chunk);
-        }
-
-        // Indexable base-region files feed fresh content to the bigram overlay.
-        if matches!(slot, FileSlot::Base(_))
-            && let Some(ref overlay) = overlay
-        {
-            let in_indexable = {
-                let guard = overlay.read();
-                pos < guard.base_file_count()
-            };
-
-            if in_indexable && let Ok(content) = std::fs::read(path) {
-                overlay.write().modify_file(pos, &content);
-            }
         }
 
         self.sync_data.files().get(pos)
@@ -2271,7 +2297,10 @@ impl FilePicker {
                 dir_prefixes.push(String::new());
             } else {
                 // Stored relative paths are '/'-canonical on every platform.
-                dir_prefixes.push(format!("{relative_dir}/"));
+                let prefix = format!("{relative_dir}/");
+                if self.sync_data.has_subtree(&prefix) {
+                    dir_prefixes.push(prefix);
+                }
             }
         }
 
@@ -3129,6 +3158,40 @@ mod tests {
         assert_eq!(common_dir_prefix_len("src", "src"), 0);
         // "src" is emitted-as-dir; "src/x" extends it — full "src" is shared.
         assert_eq!(common_dir_prefix_len("src", "src/x"), 3);
+    }
+
+    #[test]
+    fn missing_paths_only_scan_possible_subtrees() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::path_utils::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(base.join("src-old/empty")).unwrap();
+        std::fs::write(base.join("src-old/code"), b"keep").unwrap();
+        let mut picker = FilePicker::new(FilePickerOptions {
+            base_path: base.to_string_lossy().into_owned(),
+            watch: false,
+            ..Default::default()
+        })
+        .unwrap();
+        picker.collect_files().unwrap();
+
+        assert!(!picker.sync_data.has_subtree("src/"));
+        assert!(!picker.sync_data.has_subtree("src-old/.temp/"));
+        assert!(picker.sync_data.has_subtree("src-old/empty/"));
+
+        // A watcher can see a file before its ancestor directories.
+        let file = base.join("src/deep/new");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"new").unwrap();
+        picker.handle_create_or_modify(&file).unwrap();
+        assert!(picker.sync_data.has_subtree("src/"));
+        assert_eq!(picker.remove_all_files_in_dir(base.join("src")), 1);
+        assert!(picker.get_file_by_path(&file).unwrap().is_deleted());
+        assert!(
+            !picker
+                .get_file_by_path(base.join("src-old/code"))
+                .unwrap()
+                .is_deleted()
+        );
     }
 
     #[test]

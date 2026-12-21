@@ -932,7 +932,7 @@ impl BigramFilter {
 /// Single-byte normalize: 0 for non-printable, lowercased byte otherwise.
 /// 0 is a safe sentinel: lowered printable bytes are 32..=126.
 #[inline(always)]
-fn normalize_byte_scalar(b: u8) -> u8 {
+const fn normalize_byte_scalar(b: u8) -> u8 {
     let printable = b.wrapping_sub(32) <= 94;
     let lower = b | ((b.wrapping_sub(b'A') < 26) as u8 * 0x20);
     if printable { lower } else { 0 }
@@ -1046,22 +1046,32 @@ pub fn extract_bigrams(content: &[u8]) -> Vec<u16> {
     if content.len() < 2 {
         return Vec::new();
     }
-    // One bit per possible key (2^16 bits = 8 KiB). Dedup with a flat bitset is faster than a HashSet.
-    let mut seen = vec![0u64; (1 << (2 * BIGRAM_KEY_SHIFT)) / u64::BITS as usize];
-    let mut bigrams = Vec::new();
+    const NORMALIZED: [u8; 256] = {
+        let mut table = [0; 256];
+        let mut i = 0;
+        while i < table.len() {
+            table[i] = normalize_byte_scalar(i as u8);
+            i += 1;
+        }
+        table
+    };
 
-    let mut prev = content[0];
-    for &b in &content[1..] {
-        if (32..=126).contains(&prev) && (32..=126).contains(&b) {
-            let key = bigram_key(prev.to_ascii_lowercase(), b.to_ascii_lowercase());
-            let word = key as usize / 64;
-            let bit = 1u64 << (key as usize % 64);
-            if seen[word] & bit == 0 {
-                seen[word] |= bit;
-                bigrams.push(key);
+    let mut seen = [0u64; SEEN_WORDS];
+    let mut bigrams = Vec::new();
+    let mut prev = NORMALIZED[content[0] as usize];
+    for &byte in &content[1..] {
+        let next = NORMALIZED[byte as usize];
+        let slot = seen_key(prev, next);
+        let word = &mut seen[slot / 64];
+        let bit = 1u64 << (slot % 64);
+        if *word & bit == 0 {
+            *word |= bit;
+            // Mark pairs with a non-printable byte once, but never emit them.
+            if prev != 0 && next != 0 {
+                bigrams.push(bigram_key(prev, next));
             }
         }
-        prev = b;
+        prev = next;
     }
     bigrams
 }
@@ -1353,6 +1363,23 @@ fn open_base_dir_fd(base_path: &std::path::Path) -> libc::c_int {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_bigrams_match_printable_pairs_across_all_bytes() {
+        let mut content = Vec::new();
+        for first in 0..=u8::MAX {
+            for second in 0..=u8::MAX {
+                content.extend([first, second, 0]);
+            }
+        }
+        let mut actual = extract_bigrams(&content);
+        actual.sort_unstable();
+        assert_eq!(actual, expected_bigrams(&content).0);
+        assert_eq!(
+            extract_bigrams(b"BAba\x00z"),
+            vec![key(b'b', b'a'), key(b'a', b'b')]
+        );
+    }
 
     #[test]
     fn releasing_thread_buffers_does_not_wait_for_a_busy_worker() {
