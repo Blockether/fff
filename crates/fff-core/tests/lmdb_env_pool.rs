@@ -121,3 +121,23 @@ fn destroy_refuses_while_shared_then_succeeds_when_sole() {
         "db dir deleted once nobody shares the env"
     );
 }
+
+#[test]
+fn one_commit_per_batch_counts_every_open() {
+    use fff_search::DbHealthChecker;
+
+    let dir = unique_dir("batch");
+    let a = Path::new("/virtual/a.rs");
+    let b = Path::new("/virtual/b.rs");
+    let tracker = FrecencyTracker::open(&dir).unwrap();
+    let before = tracker.get_env().info().last_txn_id;
+    tracker.track_accesses(&[a, b, a]).unwrap();
+    tracker.track_accesses(&[] as &[&Path]).unwrap();
+    assert_eq!(tracker.get_env().info().last_txn_id, before + 1);
+    assert_eq!(tracker.access_count(a).unwrap(), 2);
+    assert_eq!(tracker.access_count(b).unwrap(), 1);
+    tracker.track_access_shared(b, Some(b)).unwrap();
+    assert_eq!(tracker.access_count(b).unwrap(), 2);
+    drop(tracker);
+    let _ = std::fs::remove_dir_all(&dir);
+}

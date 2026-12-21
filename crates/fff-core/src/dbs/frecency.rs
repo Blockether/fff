@@ -262,6 +262,17 @@ impl FrecencyTracker {
     /// Records an access of `path` and of `shared`, its main checkout twin when
     /// `path` lives in a linked git worktree, within a single transaction.
     pub fn track_access_shared(&self, path: &Path, shared: Option<&Path>) -> Result<()> {
+        match shared {
+            Some(other) if other != path => self.track_accesses(&[path, other]),
+            _ => self.track_accesses(&[path]),
+        }
+    }
+
+    /// Record a batch in one transaction. Repeated paths count as separate opens.
+    pub fn track_accesses(&self, paths: &[impl AsRef<Path>]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
         let now = self.get_now();
         let cutoff_time = now.saturating_sub((MAX_HISTORY_DAYS * SECONDS_PER_DAY) as u64);
 
@@ -273,7 +284,8 @@ impl FrecencyTracker {
                 source,
             })?;
 
-        for path in std::iter::once(path).chain(shared.filter(|shared| *shared != path)) {
+        for path in paths {
+            let path = path.as_ref();
             let key_hash = Self::path_to_hash_bytes(path)?;
             let mut accesses = self
                 .db
@@ -320,7 +332,7 @@ impl FrecencyTracker {
                 if is_map_full(e) {
                     self.health.mark_unhealthy("MDB_MAP_FULL on commit");
                     tracing::error!(
-                        ?path,
+                        count = paths.len(),
                         "Frecency DB hit MDB_MAP_FULL on commit; dropping write"
                     );
                 }
