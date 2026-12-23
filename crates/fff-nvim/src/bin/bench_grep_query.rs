@@ -26,6 +26,7 @@ fn run_grep(picker: &FilePicker, query: &str, iters: usize) {
         casing: None,
         file_offset: 0,
         page_limit: usize::MAX,
+        rank_files: true,
         mode: GrepMode::PlainText,
         time_budget_ms: 0,
         enforce_time_budget: false,

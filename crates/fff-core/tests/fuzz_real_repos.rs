@@ -185,6 +185,7 @@ fn grep_opts(mode: GrepMode) -> GrepSearchOptions {
         casing: None,
         file_offset: 0,
         page_limit: 500,
+        rank_files: true,
         mode,
         time_budget_ms: 5000,
         enforce_time_budget: false,

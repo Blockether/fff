@@ -619,6 +619,7 @@ fn grep_plain_opts() -> GrepSearchOptions {
         casing: None,
         file_offset: 0,
         page_limit: 500,
+        rank_files: true,
         mode: GrepMode::PlainText,
         time_budget_ms: 0,
         enforce_time_budget: false,

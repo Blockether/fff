@@ -30,7 +30,7 @@ impl<'a> RankedFiles<'a> {
     fn new(mut files: Vec<&'a FileItem>, options: &GrepSearchOptions) -> Self {
         let offset = options.file_offset.min(files.len());
         let prefix = offset.saturating_add(FIRST_RANKED);
-        let ranked = if offset == files.len() {
+        let ranked = if offset == files.len() || !options.rank_files {
             files.len()
         } else if prefix <= files.len() / 8 && options.page_limit <= FIRST_RANKED {
             files.select_nth_unstable_by(prefix, rank_with_ties);
@@ -304,6 +304,29 @@ mod tests {
     use super::*;
     use crate::grep::DefinitionMode;
     use crate::simd_path::ArenaPtr;
+
+    #[test]
+    fn unranked_files_keep_the_index_order() {
+        let files: Vec<_> = (0..100)
+            .map(|i| FileItem::new_raw(0, 1, (i * 17 % 31) as u64, None, false))
+            .collect();
+        let candidates: Vec<_> = files.iter().collect();
+        let mut list = RankedFiles::new(
+            candidates.clone(),
+            &GrepSearchOptions {
+                rank_files: false,
+                file_offset: 10,
+                ..Default::default()
+            },
+        );
+        assert_eq!(list.len(), 90);
+        assert!(
+            list.batch(0..90)
+                .iter()
+                .zip(&candidates[10..])
+                .all(|(a, b)| std::ptr::eq(*a, *b))
+        );
+    }
 
     #[test]
     fn partial_ranking_matches_stable_sort_across_batch_boundaries() {

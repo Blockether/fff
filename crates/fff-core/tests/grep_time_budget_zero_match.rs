@@ -134,6 +134,7 @@ fn budget_opts(mode: GrepMode, enforce_time_budget: bool) -> GrepSearchOptions {
         casing: None,
         file_offset: 0,
         page_limit: 500,
+        rank_files: true,
         mode,
         time_budget_ms: 5,
         enforce_time_budget,

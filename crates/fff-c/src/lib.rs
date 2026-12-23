@@ -735,6 +735,7 @@ pub unsafe extern "C" fn fff_live_grep_ex(
         casing: None,
         file_offset: file_offset as usize,
         page_limit: default_u32(page_limit, 50) as usize,
+        rank_files: true,
         mode: grep_mode_from_u8(mode),
         time_budget_ms,
         enforce_time_budget,
@@ -863,6 +864,7 @@ pub unsafe extern "C" fn fff_multi_grep_ex(
         casing: None,
         file_offset: file_offset as usize,
         page_limit: default_u32(page_limit, 50) as usize,
+        rank_files: true,
         mode: fff::GrepMode::PlainText, // ignored by multi_grep_search
         time_budget_ms,
         enforce_time_budget,

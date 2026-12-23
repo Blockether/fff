@@ -1155,6 +1155,7 @@ fn parse_grep_args(
         casing,
         file_offset: file_offset.unwrap_or(0),
         page_limit: page_size.unwrap_or(50),
+        rank_files: true,
         mode,
         time_budget_ms: time_budget_ms.unwrap_or(0),
         enforce_time_budget: enforce_time_budget.unwrap_or(false),

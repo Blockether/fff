@@ -666,7 +666,14 @@ where
     } else {
         (base_chunk * 256).max(8 * 1024)
     };
-    let mut chunk_size = base_chunk;
+    // Without a page limit no page can fill up, so small batches only add barriers.
+    let unlimited = page_limit == usize::MAX;
+    let max_chunk = if unlimited {
+        max_chunk.max(8 * 1024)
+    } else {
+        max_chunk
+    };
+    let mut chunk_size = if unlimited { max_chunk } else { base_chunk };
     let mut chunk_start = 0;
 
     while chunk_start < files_to_search.len() {
@@ -726,7 +733,7 @@ where
             .flatten()
             .collect();
 
-        chunk_size = if prefilter_strong && !chunk_results.is_empty() {
+        chunk_size = if !unlimited && prefilter_strong && !chunk_results.is_empty() {
             base_chunk
         } else {
             (chunk_size * 2).min(max_chunk)

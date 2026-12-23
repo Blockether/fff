@@ -31,6 +31,7 @@ fn run_fuzzy_query(picker: &FilePicker, query: &str, label: &str) {
         casing: None,
         file_offset: 0,
         page_limit: 100,
+        rank_files: true,
         mode: GrepMode::Fuzzy,
         time_budget_ms: 0,
         enforce_time_budget: false,

@@ -79,6 +79,7 @@ fn make_grep_options(
             casing: None,
             file_offset,
             page_limit: 50,
+            rank_files: true,
             mode,
             time_budget_ms: 0,
             enforce_time_budget: false,

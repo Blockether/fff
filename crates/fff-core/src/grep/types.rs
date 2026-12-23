@@ -113,6 +113,10 @@ pub struct GrepSearchOptions {
     pub file_offset: usize,
     /// Maximum number of matches to collect before stopping.
     pub page_limit: usize,
+    /// Search the best ranked files first. Turn it off to skip the sort when
+    /// the caller reads every result and orders them itself: files then come
+    /// in index order. Default: true.
+    pub rank_files: bool,
     /// How to interpret the search pattern. Defaults to `PlainText`.
     pub mode: GrepMode,
     /// Maximum time in milliseconds to spend searching before returning partial
@@ -158,6 +162,7 @@ impl Default for GrepSearchOptions {
             casing: None,
             file_offset: 0,
             page_limit: 50,
+            rank_files: true,
             mode: GrepMode::default(),
             time_budget_ms: 0,
             enforce_time_budget: false,

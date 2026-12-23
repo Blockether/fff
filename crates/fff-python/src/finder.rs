@@ -99,6 +99,7 @@ fn grep_options(
         casing: None,
         file_offset: cursor_offset,
         page_limit: defaulted_usize(page_limit, defaults.page_limit),
+        rank_files: true,
         mode,
         time_budget_ms,
         enforce_time_budget,
