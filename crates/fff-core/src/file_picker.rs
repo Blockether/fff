@@ -1699,8 +1699,9 @@ impl FilePicker {
             merged.push((MixedItemRef::Dir(dir), score));
         }
 
-        // Sort merged results by total score descending.
-        merged.sort_unstable_by_key(|b| std::cmp::Reverse(b.1.total));
+        // Both lists are sorted already: the stable sort finds the two runs and
+        // merges them. Files stay before directories on a tie.
+        merged.sort_by_key(|b| std::cmp::Reverse(b.1.total));
 
         // Paginate.
         if page_offset >= merged.len() {

@@ -21,7 +21,7 @@ pub(crate) use ripgrep::walk_collect_files;
 pub(crate) struct WalkOutput {
     pub(crate) pairs: Vec<(FileItem, String)>,
     /// Every non-root directory accepted by the walker, including empty ones.
-    /// Paths are canonical, relative, and end in `/`.
+    /// Paths are canonical, relative, end in `/` and come in no fixed order.
     pub(crate) dirs: Vec<String>,
     pub(crate) ignore_rules: Option<WalkIgnoreRules>,
 }

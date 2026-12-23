@@ -88,9 +88,6 @@ pub(crate) fn walk_collect_files(
         &mut pairs,
         &mut dirs,
     );
-    dirs.sort_unstable();
-    dirs.dedup();
-
     Ok(WalkOutput {
         pairs,
         dirs,
