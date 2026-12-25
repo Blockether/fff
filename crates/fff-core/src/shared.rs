@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use crate::changes::changed_since;
 use crate::dbs::lmdb::{LmdbStore, spawn_lmdb_gc};
 use crate::error::Error;
 use crate::file_picker::FilePicker;
@@ -418,6 +419,33 @@ impl SharedFilePicker {
             !signals.scanning.load(Ordering::Acquire)
                 && !signals.rescan_pending.load(Ordering::Acquire)
         })
+    }
+
+    /// Apply what changed on disk after `since`, and BLOCK until queries see it. Returns
+    /// `false` on timeout.
+    ///
+    /// The watcher reports a change after its debounce time. A query right after a program
+    /// wrote files needs this call. It costs a stat for each indexed file and directory,
+    /// and [`Self::refresh_paths`] for the paths that changed.
+    pub fn refresh_changed(
+        &self,
+        shared_frecency: &SharedFrecency,
+        since: SystemTime,
+        timeout: Duration,
+    ) -> bool {
+        let start = Instant::now();
+        if !self.wait_for_scan(timeout) {
+            return false;
+        }
+        let base_path = match self.read() {
+            Ok(guard) => guard
+                .as_ref()
+                .map(|picker| picker.base_path().to_path_buf()),
+            Err(_) => return false,
+        };
+        let changed = base_path.map_or_else(Vec::new, |base| changed_since(self, &base, since));
+        let left = timeout.saturating_sub(start.elapsed());
+        changed.is_empty() || self.refresh_paths(shared_frecency, &changed, left)
     }
 
     /// Subscribe to filesystem changes matching `pattern`.

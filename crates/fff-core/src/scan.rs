@@ -1,13 +1,12 @@
-use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-use rayon::prelude::*;
 use tracing::{error, info};
 
 use crate::FileSync;
+use crate::changes::changed_since;
 use crate::error::Error;
 use crate::file_picker::{FFFMode, FilePickerIgnoreOptions};
 use crate::index::{build_bigram_index, sniff_binary_for_non_indexable};
@@ -316,7 +315,9 @@ impl ScanJob {
                         is_installed = true;
                     }
                     // The watcher sends no event for a change from before its start.
-                    if is_installed && changed_since(shared_picker, base_path, walk_started) {
+                    if is_installed
+                        && !changed_since(shared_picker, base_path, walk_started).is_empty()
+                    {
                         signals.rescan_pending.store(true, Ordering::Release);
                     }
                 }
@@ -434,57 +435,6 @@ impl<'a> ScanningGuard<'a> {
 impl Drop for ScanningGuard<'_> {
     fn drop(&mut self) {
         self.signals.scanning.store(false, Ordering::Relaxed);
-    }
-}
-
-/// Some file systems keep times in steps of two seconds.
-const TIME_STEP: Duration = Duration::from_secs(2);
-/// The files to check between two short read locks.
-const CHECKED_FILES: usize = 4096;
-
-/// Did a directory or file of the index change after `time`? A new, renamed or deleted file
-/// changes its directory.
-fn changed_since(shared_picker: &SharedFilePicker, base_path: &Path, time: SystemTime) -> bool {
-    let time = time.checked_sub(TIME_STEP).unwrap_or(time);
-    let is_changed = |path: &PathBuf| {
-        std::fs::metadata(path)
-            .and_then(|metadata| metadata.modified())
-            .is_ok_and(|modified| modified >= time)
-    };
-
-    let mut dirs = vec![base_path.to_path_buf()];
-    if let Ok(guard) = shared_picker.read()
-        && let Some(picker) = guard.as_ref()
-    {
-        picker.for_each_dir(|dir| {
-            dirs.push(dir.to_path_buf());
-            ControlFlow::Continue(())
-        });
-    }
-    if dirs.par_iter().any(is_changed) {
-        return true;
-    }
-
-    let mut start = 0;
-    loop {
-        let files: Vec<PathBuf> = match shared_picker.read() {
-            Ok(guard) => guard.as_ref().map_or_else(Vec::new, |picker| {
-                let files = picker.get_files().get(start..).unwrap_or_default();
-                files
-                    .iter()
-                    .take(CHECKED_FILES)
-                    .map(|file| file.absolute_path(picker, base_path))
-                    .collect()
-            }),
-            Err(_) => return false,
-        };
-        if files.is_empty() {
-            return false;
-        }
-        if files.par_iter().any(is_changed) {
-            return true;
-        }
-        start += files.len();
     }
 }
 

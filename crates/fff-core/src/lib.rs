@@ -161,6 +161,7 @@ pub use index::bigram_filter;
 pub mod simd_string_utils;
 // ==================================
 
+mod changes;
 mod error;
 pub mod ignore;
 mod scan;
