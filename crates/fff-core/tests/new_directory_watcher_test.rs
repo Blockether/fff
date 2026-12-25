@@ -732,3 +732,45 @@ fn non_git_watcher_skips_hidden_paths() {
         "indexed {dotfile:?}"
     );
 }
+
+/// Files are searchable before the watcher runs, because the content index comes first.
+/// A change in between has no event.
+#[test]
+fn changes_before_the_watcher_starts_are_found() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    fs::create_dir_all(base.join("src")).unwrap();
+    // Enough text to keep the content index busy after the scan.
+    let text = (0..20_000)
+        .map(|n| format!("line {n}\n"))
+        .collect::<String>();
+    for n in 0..200 {
+        fs::write(base.join(format!("src/{n}.rs")), &text).unwrap();
+    }
+
+    let shared_picker = SharedFilePicker::default();
+    FilePicker::new_with_shared_state(
+        shared_picker.clone(),
+        SharedFrecency::noop(),
+        FilePickerOptions {
+            base_path: base.to_string_lossy().to_string(),
+            enable_mmap_cache: false,
+            enable_content_indexing: true,
+            mode: FFFMode::Ai,
+            watch: true,
+            ..Default::default()
+        },
+    )
+    .expect("Failed to create FilePicker");
+    assert!(shared_picker.wait_for_scan(Duration::from_secs(30)));
+    let is_early = !shared_picker.wait_for_watcher(Duration::ZERO);
+    fs::write(base.join("src/late.rs"), "fn late() {}\n").unwrap();
+    assert!(is_early, "the watcher was ready before the content index");
+
+    poll_until(
+        &shared_picker,
+        WATCHER_TIMEOUT,
+        "a file written before the watcher started",
+        |picker| fuzzy_search_paths(picker, "late").contains(&"src/late.rs".to_string()),
+    );
+}
